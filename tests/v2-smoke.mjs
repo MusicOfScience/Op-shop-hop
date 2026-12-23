@@ -42,6 +42,13 @@ assert(app.includes("openSavedHops"),"Saved itineraries must remain available");
 assert(app.includes("serviceWorker.register"),"Offline app support must remain registered");
 assert(styles.includes("prefers-reduced-motion"),"Reduced-motion preferences must be respected");
 assert.equal(manifest.display,"standalone","The installable app must open standalone");
-assert(serviceWorker.includes("op-shop-hop-v2.2.2"),"The offline cache version must match the release");
+assert(serviceWorker.includes("op-shop-hop-v2.3.0"),"The offline cache version must match the release");
 
-console.log(`V2.2.2 smoke checks passed: ${seeds.length} fallback shops, ${ids.length} unique UI ids, installable offline shell.`);
+// Every file the page or the offline shell needs must be in the published package.
+const packaged=readFileSync(new URL("../scripts/package-site.sh",import.meta.url),"utf8").match(/^cp (.+) _site\/$/m)[1].split(" ");
+const shell=[...serviceWorker.match(/const CORE=(\[.*?\]);/)[1].matchAll(/"\.\/([^"?]+)/g)].map(match=>match[1]);
+const linked=[...html.matchAll(/(?:src|href)="(?!https?:|#)([^"?]+)/g)].map(match=>match[1]);
+for(const file of new Set([...shell,...linked,"sw.js"]))assert(packaged.includes(file),`${file} is needed by the app but is not published`);
+for(const file of linked)assert(shell.includes(file),`${file} is not available offline`);
+
+console.log(`V2.3.0 smoke checks passed: ${seeds.length} fallback shops, ${ids.length} unique UI ids, installable offline shell.`);

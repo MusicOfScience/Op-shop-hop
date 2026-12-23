@@ -13,22 +13,25 @@ const sandbox={window,location:{href:'https://example.test/'},URL,setTimeout,cle
 vm.runInNewContext(source,sandbox);
 
 const endpoint='https://overpass-api.de/api/interpreter';
-const one=window.fetch(endpoint,{method:'POST',body:'data=records'});
+// allSettled is attached at once so an early rejection is never unhandled.
+const settle=promise=>Promise.allSettled([promise]).then(([result])=>result);
+const one=settle(window.fetch(endpoint,{method:'POST',body:'data=records'}));
 await new Promise(resolve=>setTimeout(resolve,30));
-const two=window.fetch(endpoint,{method:'POST',body:'data=records+cafes'});
+const two=settle(window.fetch(endpoint,{method:'POST',body:'data=records+cafes'}));
 await new Promise(resolve=>setTimeout(resolve,30));
-const three=window.fetch(endpoint,{method:'POST',body:'data=records+cafes+vintage'});
+const three=settle(window.fetch(endpoint,{method:'POST',body:'data=records+cafes+vintage'}));
 
 const [a,b,c]=await Promise.all([one,two,three]);
-const aData=await a.json(),bData=await b.json(),cData=await c.json();
-// Responses a/b are created inside the vm context, so compare their data rather
-// than object prototypes from two different JavaScript realms.
-assert.equal(Array.isArray(aData.elements),true);
-assert.equal(aData.elements.length,0,'First rapid selection should be superseded without another Overpass call');
-assert.equal(Array.isArray(bData.elements),true);
-assert.equal(bData.elements.length,0,'Intermediate rapid selection should be superseded without another Overpass call');
-assert.equal(cData.elements[0].id,'data=records+cafes+vintage');
-assert.equal(calls.length,1,'Only the settled layer selection should reach Overpass');
-assert.equal(calls[0].body,'data=records+cafes+vintage');
+assert.equal(a.reason?.name,'SupersededError','A replaced search must not look like an empty success');
+assert.equal(b.reason?.name,'SupersededError');
+assert.equal((await c.value.json()).elements[0].id,'data=records+cafes+vintage');
+assert.deepEqual(calls.map(call=>call.body),['data=records+cafes+vintage'],'Only the settled layer selection should reach Overpass');
 
-console.log('Overpass guard passed: rapid layer changes coalesce to the final discovery request.');
+// A nearby search and the statewide refresh start together on load. Both must run, nearby first.
+calls.length=0;
+const base=window.fetch(endpoint,{method:'POST',body:'data=statewide',lane:'statewide'});
+const near=window.fetch(endpoint,{method:'POST',body:'data=near'});
+await Promise.all([base,near]);
+assert.deepEqual(calls.map(call=>call.body),['data=near','data=statewide']);
+
+console.log('Overpass guard passed: rapid changes coalesce, replaced searches are reported, and the statewide refresh is never dropped.');

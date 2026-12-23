@@ -1,20 +1,28 @@
 (() => {
   "use strict";
 
+  // Overpass allows very few simultaneous requests, so only one runs at a time.
+  // Requests are grouped into lanes (init.lane): a newer request replaces a
+  // waiting one only within its own lane. A replaced request rejects with a
+  // SupersededError. It must never look like a successful empty result, because
+  // callers cache what they receive.
   const nativeFetch = window.fetch.bind(window);
   const OVERPASS_HOSTS = new Set(["overpass-api.de", "overpass.kumi.systems"]);
   const QUIET_MS = 420;
   const BETWEEN_REQUESTS_MS = 120;
+  const RETRY_WINDOW_MS = 3000;
+  const BACKGROUND_LANE = "statewide";
 
+  const waiting = new Map();
+  const recentFailures = new Map();
   let active = null;
-  let queued = null;
-  let recentFailure = null;
+  let timer = null;
 
-  const fakeEmptyResponse = () => ({
-    ok: true,
-    status: 200,
-    json: async () => ({elements: []})
-  });
+  function supersededError() {
+    const error = new Error("Replaced by a newer map search");
+    error.name = "SupersededError";
+    return error;
+  }
 
   function isOverpassRequest(input, init = {}) {
     try {
@@ -25,68 +33,62 @@
     }
   }
 
-  function queryKey(init = {}) {
-    return typeof init.body === "string" ? init.body : "";
+  function failedRecently(lane) {
+    const failure = recentFailures.get(lane);
+    return failure && Date.now() - failure.at < RETRY_WINDOW_MS ? failure : null;
   }
 
-  function settleSuperseded(job) {
-    clearTimeout(job.timer);
-    job.resolve(fakeEmptyResponse());
+  // The slow statewide refresh gives way to searches someone is waiting for.
+  function nextJob() {
+    const jobs = [...waiting.values()];
+    return jobs.find(job => job.lane !== BACKGROUND_LANE) || jobs[0];
   }
 
-  function schedule(job, delay = QUIET_MS) {
-    job.timer = setTimeout(() => run(job), delay);
+  function schedule() {
+    clearTimeout(timer);
+    const job = nextJob();
+    if (active || !job) return;
+    timer = setTimeout(() => run(job), Math.max(0, job.readyAt - Date.now()));
   }
 
   async function run(job) {
-    if (queued !== job) return;
-    queued = null;
-
-    if (active) {
-      queued = job;
-      schedule(job, BETWEEN_REQUESTS_MS);
-      return;
-    }
-
+    waiting.delete(job.lane);
     active = job;
     try {
+      // Time spent waiting must not count towards the caller's network timeout.
+      job.init.onStart?.();
       const response = await nativeFetch(job.input, job.init);
-      if (!response.ok) recentFailure = {key: job.key, at: Date.now()};
-      else recentFailure = null;
+      if (response.ok) recentFailures.delete(job.lane);
+      else recentFailures.set(job.lane, {key: job.key, at: Date.now()});
       job.resolve(response);
     } catch (error) {
-      recentFailure = {key: job.key, at: Date.now()};
+      recentFailures.set(job.lane, {key: job.key, at: Date.now()});
       job.reject(error);
     } finally {
       active = null;
-      if (queued) {
-        clearTimeout(queued.timer);
-        schedule(queued, BETWEEN_REQUESTS_MS);
-      }
+      for (const next of waiting.values()) next.readyAt = Math.max(next.readyAt, Date.now() + BETWEEN_REQUESTS_MS);
+      schedule();
     }
   }
 
   window.fetch = function guardedFetch(input, init = {}) {
-    if (!isOverpassRequest(input, init)) return nativeFetch(input, init);
-
-    const key = queryKey(init);
-
-    // If an older request has just failed but a newer layer selection is already
-    // waiting, do not let the older request's fallback endpoint jump the queue.
-    if (recentFailure && recentFailure.key === key && queued && queued.key !== key && Date.now() - recentFailure.at < 3000) {
-      return Promise.resolve(fakeEmptyResponse());
+    if (!isOverpassRequest(input, init)) {
+      return nativeFetch(input, init);
     }
 
+    const key = typeof init.body === "string" ? init.body : "";
+    const lane = init.lane || "local";
+    const older = waiting.get(lane);
+    const failure = failedRecently(lane);
+
+    // An older search retrying on the fallback server must not replace a newer one.
+    if (failure && failure.key === key && older && older.key !== key) return Promise.reject(supersededError());
+
     return new Promise((resolve, reject) => {
-      const job = {input, init, key, resolve, reject, timer: null};
-
-      if (queued) settleSuperseded(queued);
-      queued = job;
-
-      // Same-query fallback after a genuine failure should retry promptly when
-      // there is no newer search waiting.
-      const retrying = recentFailure && recentFailure.key === key && Date.now() - recentFailure.at < 3000;
-      schedule(job, retrying ? BETWEEN_REQUESTS_MS : QUIET_MS);
+      const delay = failure?.key === key ? BETWEEN_REQUESTS_MS : QUIET_MS;
+      older?.reject(supersededError());
+      waiting.set(lane, {input, init, key, lane, resolve, reject, readyAt: Date.now() + delay});
+      schedule();
     });
   };
 })();

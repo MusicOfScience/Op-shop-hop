@@ -5,6 +5,8 @@
   const PREF_KEY = "op-shop-hop-v2-prefs";
   const VIC_CACHE_KEY = "op-shop-hop-v2-vic-cache-v1";
   const LOCAL_CACHE_KEY = "op-shop-hop-v2-local-cache-v1";
+  const DRAFT_KEY = "op-shop-hop-v1-review-drafts";
+  const CURRENT_HOP_KEY = "op-shop-hop-v1-current-hop";
   const LEGACY_LAYER_KEY = "op-shop-hop-layers-v1";
   const VIC_CACHE_TTL = 7 * 86400000;
 
@@ -44,7 +46,8 @@
   let mapReady = false;
   let followWatch = null;
   let followMode = false;
-  let routeIds = new Set();
+  let currentHop = loadCurrentHop();
+  let routeIds = new Set(currentHop.map(p=>p.id));
   let lastNearDiscovery = null;
   let requestSerial = 0;
   let toastTimer = null;
@@ -113,12 +116,39 @@
   }
   function saveProfiles(){return writeStorage(PROFILE_KEY,state);}
   function savePrefs(){return writeStorage(PREF_KEY,prefs);}
+  function readStorage(key){try{return JSON.parse(localStorage.getItem(key));}catch(e){return null;}}
+  function validPlaceCopy(p){return !!p&&typeof p.id==="string"&&typeof p.name==="string"&&LAYERS.includes(p.layer);}
+
+  // The hop being built, with a copy of each shop so it survives a reload or a lost listing cache.
+  function loadCurrentHop(){
+    const saved=readStorage(CURRENT_HOP_KEY);
+    return saved?.profileId===state.activeProfileId&&Array.isArray(saved.places)?saved.places.filter(validPlaceCopy):[];
+  }
+  function setHop(ids){
+    routeIds=new Set(ids);currentHop=[...routeIds].map(placeById).filter(Boolean).map(clone);
+    writeStorage(CURRENT_HOP_KEY,{profileId:state.activeProfileId,places:currentHop});
+  }
+
+  // Unfinished reviews, kept until they are saved or discarded.
+  function draftId(placeId){return `${state.activeProfileId}|${placeId}`;}
+  function loadDraft(placeId){
+    const all=readStorage(DRAFT_KEY),d=all&&Object.hasOwn(all,draftId(placeId))?all[draftId(placeId)]:null;
+    const shaped=d&&{activeProfileId:"x",profiles:{x:{id:"x",name:"x",reviews:{x:d}}}};
+    return shaped&&validProfileState(shaped)?d:null;
+  }
+  function storeDraft(placeId,draft){
+    const all=readStorage(DRAFT_KEY)||{};
+    if(draft)all[draftId(placeId)]=draft;else if(!Object.hasOwn(all,draftId(placeId)))return;else delete all[draftId(placeId)];
+    writeStorage(DRAFT_KEY,all);
+  }
+
   function syncProfilePlaces(){
     places=places.filter(p=>!p.manual&&!p.hopSnapshot);
     profile().manualShops.forEach(s=>places.push(canonicalSeed({...s,manual:true})));
     profile().savedHops.forEach(h=>(h.places||[]).forEach(s=>{
       if(!places.some(p=>p.id===s.id))places.push({...s,hopSnapshot:true});
     }));
+    currentHop.forEach(s=>{if(!places.some(p=>p.id===s.id))places.push({...s,hopSnapshot:true});});
   }
   function profile(){return state.profiles[state.activeProfileId];}
 
@@ -209,7 +239,7 @@
       }
       if(match){
         // Same OSM identity: refresh mutable metadata rather than keeping old hours forever.
-        if(match.id===o.id&&o.osm){Object.assign(match,o);return;}
+        if(match.id===o.id&&o.osm){Object.assign(match,o);delete match.hopSnapshot;return;}
         if(match.lat==null){match.lat=o.lat;match.lon=o.lon;}
         if(!match.street&&o.street)match.street=o.street;
         if(!match.suburb&&o.suburb)match.suburb=o.suburb;
@@ -350,16 +380,17 @@
   function cssEscape(s){return window.CSS?.escape?CSS.escape(s):String(s).replace(/[^a-zA-Z0-9_-]/g,"\\$&");}
   function placeById(id){return places.find(p=>p.id===id);}
 
-  async function overpass(query){
+  const superseded = e => e?.name==="SupersededError";
+  async function overpass(query,lane="local"){
     const endpoints=["https://overpass-api.de/api/interpreter","https://overpass.kumi.systems/api/interpreter"];
     let last;
     for(const url of endpoints){
       try{
-        const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),query.includes("timeout:50")?55000:32000);
-        try{const res=await fetch(url,{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded;charset=UTF-8"},body:`data=${encodeURIComponent(query)}`,signal:controller.signal});
+        const controller=new AbortController();let timer;const onStart=()=>{timer=setTimeout(()=>controller.abort(),query.includes("timeout:50")?55000:32000);};
+        try{const res=await fetch(url,{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded;charset=UTF-8"},body:`data=${encodeURIComponent(query)}`,signal:controller.signal,lane,onStart});
         if(!res.ok)throw new Error(`Overpass ${res.status}`);const data=await res.json();if(!Array.isArray(data.elements)||data.remark)throw new Error("Incomplete open-map response");return data;
         }finally{clearTimeout(timer);}
-      }catch(e){last=e;}
+      }catch(e){if(superseded(e))throw e;last=e;}
     }
     throw last||new Error("Open-map service unavailable");
   }
@@ -367,7 +398,7 @@
   async function refreshVictoriaBase(force=false){
     try{
       const c=JSON.parse(localStorage.getItem(VIC_CACHE_KEY));
-      if(c?.savedAt&&Array.isArray(c.places)&&c.places.every(x=>x&&typeof x.id==="string"&&typeof x.name==="string"&&LAYERS.includes(x.layer)&&validCoordinates(x))){
+      if(c?.savedAt&&Array.isArray(c.places)&&c.places.length&&c.places.every(x=>x&&typeof x.id==="string"&&typeof x.name==="string"&&LAYERS.includes(x.layer)&&validCoordinates(x))){
         const stale=Date.now()-c.savedAt>=VIC_CACHE_TTL;
         dataSnapshot={savedAt:c.savedAt,count:c.places.length,mode:stale?"stale":"cache"};
         mergePlaces(c.places);render();
@@ -377,9 +408,12 @@
     setStatus("Refreshing Victoria’s op-shop and second-hand map…");
     const q='[out:json][timeout:50];area["ISO3166-2"="AU-VIC"]["boundary"="administrative"]->.vic;(nwr["shop"="charity"](area.vic);nwr["shop"="second_hand"](area.vic);nwr["shop"="clothes"]["second_hand"~"^(yes|only)$"](area.vic););out center tags;';
     try{
-      const data=await overpass(q);const parsed=(data.elements||[]).map(osmPlace).filter(Boolean);const savedAt=Date.now();
+      const data=await overpass(q,"statewide");const parsed=(data.elements||[]).map(osmPlace).filter(Boolean);
+      // Victoria is never empty, so treat that as a failed refresh and keep the last good list.
+      if(!parsed.length)throw new Error("Empty statewide response");
+      const savedAt=Date.now();
       writeStorage(VIC_CACHE_KEY,{savedAt,places:parsed});dataSnapshot={savedAt,count:parsed.length,mode:"live"};mergePlaces(parsed);render();renderDataStatus();setStatus(`Victoria refreshed · ${parsed.length} mapped second-hand places`);
-    }catch(e){dataSnapshot.mode=dataSnapshot.savedAt?"stale":"unavailable";renderDataStatus();setStatus("Using saved/curated shop data; the Victoria refresh is temporarily unavailable.");}
+    }catch(e){if(superseded(e))return;dataSnapshot.mode=dataSnapshot.savedAt?"stale":"unavailable";renderDataStatus();setStatus("Using saved/curated shop data; the Victoria refresh is temporarily unavailable.");}
   }
 
   async function refreshListings(){
@@ -435,7 +469,7 @@
     const south=b.getSouth(),west=b.getWest(),north=b.getNorth(),east=b.getEast();
     setStatus(includeCafe?"Searching this map area…":"Searching this map area · cafés load when zoomed in…");
     const body=parts.map(p=>`nwr(${south},${west},${north},${east})${p};`).join("");
-    try{const data=await overpass(`[out:json][timeout:25];(${body});out center tags;`);mergePlaces((data.elements||[]).map(osmPlace).filter(Boolean));mapSearchBounds=[west,south,east,north];cacheLocalPlaces();render();setStatus(`Map area refreshed · ${filtered.length} places in this view`);}catch(e){setStatus("Map-area discovery is temporarily unavailable; the previous results are unchanged.");}
+    try{const data=await overpass(`[out:json][timeout:25];(${body});out center tags;`);mergePlaces((data.elements||[]).map(osmPlace).filter(Boolean));mapSearchBounds=[west,south,east,north];cacheLocalPlaces();render();setStatus(`Map area refreshed · ${filtered.length} places in this view`);}catch(e){if(superseded(e))return;setStatus("Map-area discovery is temporarily unavailable; the previous results are unchanged.");}
   }
 
   function setStatus(s){$("scopeStatus").textContent=s;}
@@ -553,15 +587,17 @@
 
   function toggleFavourite(id){const p=profile();p.favourites ||= [];const i=p.favourites.indexOf(id);i>=0?p.favourites.splice(i,1):p.favourites.push(id);saveProfiles();render();}
   function setQuickStatus(id,status){const p=profile();p.reviews[id] ||= {ratings:{},notes:"",tags:[]};p.reviews[id].status=p.reviews[id].status===status?"":status;p.reviews[id].updatedAt=new Date().toISOString();saveProfiles();render();}
-  function toggleHop(id){routeIds.has(id)?routeIds.delete(id):routeIds.add(id);render();}
+  function toggleHop(id){const ids=new Set(routeIds);ids.has(id)?ids.delete(id):ids.add(id);setHop(ids);render();}
   function renderRouteTray(){const tray=$("routeTray");const ps=[...routeIds].map(placeById).filter(Boolean);tray.classList.toggle("hidden",!ps.length);$("routeCount").textContent=ps.length;$("routeText").textContent=ps.length<2?"Add another stop to plan a hop":`${[...new Set(ps.map(x=>x.suburb).filter(Boolean))].slice(0,3).join(" · ")}`;$("planRouteBtn").disabled=ps.filter(x=>x.lat!=null).length<2;}
 
   function openReview(place){
-    const p=profile();const existing=p.reviews?.[place.id]||{ratings:{},notes:"",tags:[],status:"",customRatings:[]};const draft=clone(existing);draft.ratings||={};draft.tags||=[];draft.customRatings||=[];
+    const p=profile();const existing=p.reviews?.[place.id]||{ratings:{},notes:"",tags:[],status:"",customRatings:[]};const tidy=r=>{const c=clone(r);c.ratings||={};c.tags||=[];c.customRatings||=[];return c;};
+    const unsaved=loadDraft(place.id),original=JSON.stringify(tidy(existing)),draft=tidy(unsaved||existing);
+    const keepDraft=()=>storeDraft(place.id,JSON.stringify(draft)===original?null:draft);
     const op=place.layer==="opshop";const cats=(p.categories||DEFAULT_CATEGORIES).filter(c=>c.mode!=="hidden");
-    setModal(`${LAYER_GLYPH[place.layer]} ${place.name}`,()=>reviewHTML(place,draft,cats,op));
+    setModal(`${LAYER_GLYPH[place.layer]} ${place.name}`,()=>(unsaved?`<div class="data-note" id="draftNote">Your unsaved draft is back. <button type="button" id="discardDraft">Discard draft</button></div>`:"")+reviewHTML(place,draft,cats,op));
     const body=$("modalBody");
-    body.addEventListener("input",e=>{if(e.target.id==="reviewNotes")draft.notes=e.target.value;});
+    body.addEventListener("input",e=>{if(e.target.id==="reviewNotes"){draft.notes=e.target.value;keepDraft();}});
     body.addEventListener("click",e=>{
       const rate=e.target.closest("[data-rate]");if(rate){const id=rate.dataset.rate,val=Number(rate.dataset.value);draft.ratings[id]=val;paintRating(body,id,val);return;}
       const customRate=e.target.closest("[data-custom-rate]");if(customRate){const idx=Number(customRate.dataset.customRate),val=Number(customRate.dataset.value);draft.customRatings[idx].value=val;renderReviewBody(place,draft,cats,op);return;}
@@ -571,9 +607,12 @@
       if(e.target.id==="addTagBtn"){const inp=$("reviewTagInput");const t=cleanTag(inp.value);if(t&&!draft.tags.includes(t))draft.tags.push(t);inp.value="";renderReviewBody(place,draft,cats,op);return;}
       const lib=e.target.closest("[data-tag-lib]");if(lib){const t=lib.dataset.tagLib;if(!draft.tags.includes(t))draft.tags.push(t);renderReviewBody(place,draft,cats,op);return;}
       const rm=e.target.closest("[data-remove-tag]");if(rm){draft.tags=draft.tags.filter(t=>t!==rm.dataset.removeTag);renderReviewBody(place,draft,cats,op);return;}
-      if(e.target.id==="saveReview"){draft.notes=$("reviewNotes")?.value??draft.notes??"";draft.updatedAt=new Date().toISOString();p.reviews[place.id]=draft;saveProfiles();$("modal").close();render();toast("Saved");return;}
+      if(e.target.id==="saveReview"){draft.notes=$("reviewNotes")?.value??draft.notes??"";draft.updatedAt=new Date().toISOString();p.reviews[place.id]=draft;const saved=saveProfiles();if(saved)storeDraft(place.id,null);$("modal").close();render();toast(saved?"Saved":"Could not save on this device");return;}
+      if(e.target.id==="discardDraft"){storeDraft(place.id,null);$("modal").close();openReview(place);return;}
       if(e.target.id==="currentReviews"&&place.lat!=null)window.open(`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(place.name+" "+place.lat+","+place.lon)}`,"_blank","noopener");
     });
+    // Runs after the handler above, so every rating, tag and status change is kept too.
+    body.addEventListener("click",e=>{if(!["saveReview","discardDraft"].includes(e.target.id))keepDraft();});
     $("modal").showModal();
   }
 
@@ -610,7 +649,7 @@
     if(p.lat==null){toast("This place needs map coordinates first");return;}
     setModal(`Around ${p.suburb||p.name}`,()=>'<p class="dialog-copy">Looking for cafés, books and records within walking distance…</p>');$("modal").showModal();
     const q=`[out:json][timeout:20];(nwr(around:1400,${p.lat},${p.lon})["amenity"="cafe"];nwr(around:1400,${p.lat},${p.lon})["shop"="books"];nwr(around:1400,${p.lat},${p.lon})["shop"="music"];);out center tags;`;
-    try{const data=await overpass(q);const items=(data.elements||[]).map(osmPlace).filter(Boolean).sort((a,b)=>haversine(p.lat,p.lon,a.lat,a.lon)-haversine(p.lat,p.lon,b.lat,b.lon)).slice(0,18);$("modalBody").innerHTML=items.length?items.map(x=>`<div style="padding:.6rem 0;border-bottom:1px solid var(--line)"><strong>${esc(x.name)}</strong><div class="dialog-copy">${esc(LAYER_SINGULAR[x.layer])} · ${Math.round(haversine(p.lat,p.lon,x.lat,x.lon)*1000)} m</div><div style="margin-top:.3rem"><a class="button-link" target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(x.name+" "+x.lat+","+x.lon)}">Reviews / map</a></div></div>`).join(""):'<p>No mapped side quests found nearby.</p>'; }catch(e){$("modalBody").innerHTML='<p>Nearby discovery is temporarily unavailable.</p>';}
+    try{const data=await overpass(q,"around");const items=(data.elements||[]).map(osmPlace).filter(Boolean).sort((a,b)=>haversine(p.lat,p.lon,a.lat,a.lon)-haversine(p.lat,p.lon,b.lat,b.lon)).slice(0,18);$("modalBody").innerHTML=items.length?items.map(x=>`<div style="padding:.6rem 0;border-bottom:1px solid var(--line)"><strong>${esc(x.name)}</strong><div class="dialog-copy">${esc(LAYER_SINGULAR[x.layer])} · ${Math.round(haversine(p.lat,p.lon,x.lat,x.lon)*1000)} m</div><div style="margin-top:.3rem"><a class="button-link" target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(x.name+" "+x.lat+","+x.lon)}">Reviews / map</a></div></div>`).join(""):'<p>No mapped side quests found nearby.</p>'; }catch(e){$("modalBody").innerHTML='<p>Nearby discovery is temporarily unavailable.</p>';}
   }
 
   function routeUrl(ordered,mode="walking"){
@@ -634,7 +673,7 @@
   function openSavedHops(){
     const p=profile(),hops=p.savedHops||[];
     setModal("Saved hops",()=>hops.length?`<p class="dialog-copy">Load a saved itinerary back into the planner. Your saved hops stay in this browser and travel with exported backups.</p>${hops.slice().reverse().map(h=>{const valid=h.placeIds.map(placeById).filter(Boolean);return `<div class="saved-hop" data-saved-hop="${esc(h.id)}"><div><strong>${esc(h.name)}</strong><small>${valid.length} ${valid.length===1?"stop":"stops"} · saved ${esc(dateLabel(h.createdAt))}</small></div><div class="saved-hop-actions"><button type="button" data-load-hop="${esc(h.id)}">Load</button><button type="button" data-delete-hop="${esc(h.id)}" aria-label="Delete ${esc(h.name)}">×</button></div></div>`;}).join("")}`:'<div class="empty"><strong>No saved hops yet.</strong><br>Add two or more mapped places, plan the hop, then save it.</div>');
-    $("modalBody").addEventListener("click",e=>{const load=e.target.closest("[data-load-hop]");if(load){const h=p.savedHops.find(x=>x.id===load.dataset.loadHop);routeIds=new Set((h?.placeIds||[]).filter(id=>placeById(id)));$("modal").close();render();toast(`${h?.name||"Hop"} loaded`);return;}const del=e.target.closest("[data-delete-hop]");if(del){p.savedHops=p.savedHops.filter(x=>x.id!==del.dataset.deleteHop);saveProfiles();$("modal").close();openSavedHops();render();toast("Saved hop removed");}});$("modal").showModal();
+    $("modalBody").addEventListener("click",e=>{const load=e.target.closest("[data-load-hop]");if(load){const h=p.savedHops.find(x=>x.id===load.dataset.loadHop);setHop((h?.placeIds||[]).filter(id=>placeById(id)));$("modal").close();render();toast(`${h?.name||"Hop"} loaded`);return;}const del=e.target.closest("[data-delete-hop]");if(del){p.savedHops=p.savedHops.filter(x=>x.id!==del.dataset.deleteHop);saveProfiles();$("modal").close();openSavedHops();render();toast("Saved hop removed");}});$("modal").showModal();
   }
 
   function focusPlaceCard(id,scroll=false){
@@ -679,7 +718,7 @@
 
   function exportData(data=state){const blob=new Blob([JSON.stringify(data,null,2)],{type:"application/json"});const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=`op-shop-hop-${new Date().toISOString().slice(0,10)}.json`;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),500);}
   async function importData(e){const file=e.target.files?.[0];if(!file)return;try{const x=JSON.parse(await file.text());if(!validProfileState(x))throw new Error("bad");if(!confirm("Import this backup and replace the profiles on this device? Your current data will be kept as a recovery backup."))return;if(!writeStorage(PROFILE_KEY+"-before-import",state)||!writeStorage(PROFILE_KEY,x))throw new Error("save");location.reload();}catch(err){toast("That backup file does not look valid");}}
-  function newProfile(){const name=prompt("Name this hopper profile");if(!name?.trim())return;const id=crypto.randomUUID?crypto.randomUUID():`p-${Date.now()}`;state.profiles[id]={id,name:name.trim(),categories:clone(DEFAULT_CATEGORIES),reviews:{},favourites:[],manualShops:[],savedHops:[],createdAt:new Date().toISOString()};state.activeProfileId=id;saveProfiles();syncProfilePlaces();routeIds.clear();renderProfileSelect();render();}
+  function newProfile(){const name=prompt("Name this hopper profile");if(!name?.trim())return;const id=crypto.randomUUID?crypto.randomUUID():`p-${Date.now()}`;state.profiles[id]={id,name:name.trim(),categories:clone(DEFAULT_CATEGORIES),reviews:{},favourites:[],manualShops:[],savedHops:[],createdAt:new Date().toISOString()};state.activeProfileId=id;saveProfiles();setHop([]);syncProfilePlaces();renderProfileSelect();render();}
   function renderProfileSelect(){$("profileSelect").innerHTML=Object.values(state.profiles).map(p=>`<option value="${esc(p.id)}" ${p.id===state.activeProfileId?"selected":""}>${esc(p.name)}</option>`).join("");}
 
   function setModal(title,bodyFn){
@@ -711,8 +750,8 @@
     $("mapToggleBtn").addEventListener("click",()=>{prefs.mapHidden=!prefs.mapHidden;savePrefs();syncControls();setTimeout(()=>map?.resize(),50);});
     $("searchMapBtn").addEventListener("click",discoverMapArea);
     $("placeList").addEventListener("click",handleListClick);
-    $("clearRouteBtn").addEventListener("click",()=>{routeIds.clear();render();});$("planRouteBtn").addEventListener("click",openRoute);
-    $("settingsBtn").addEventListener("click",openSettings);$("newProfileBtn").addEventListener("click",newProfile);$("profileSelect").addEventListener("change",e=>{state.activeProfileId=e.target.value;saveProfiles();routeIds.clear();syncProfilePlaces();render();});
+    $("clearRouteBtn").addEventListener("click",()=>{setHop([]);render();});$("planRouteBtn").addEventListener("click",openRoute);
+    $("settingsBtn").addEventListener("click",openSettings);$("newProfileBtn").addEventListener("click",newProfile);$("profileSelect").addEventListener("change",e=>{state.activeProfileId=e.target.value;saveProfiles();setHop([]);syncProfilePlaces();render();});
     $("addShopBtn").addEventListener("click",openAddShop);
     $("savedHopsBtn").addEventListener("click",openSavedHops);$("dataGuideBtn").addEventListener("click",openDataGuide);$("refreshDataBtn").addEventListener("click",refreshListings);
     $("allowLocationBtn").addEventListener("click",()=>{$("locationPrompt").close();prefs.locationChoice="use";savePrefs();requestLocation().catch(()=>{prefs.scope="metro";savePrefs();syncControls();render();applyScopeView();});});
