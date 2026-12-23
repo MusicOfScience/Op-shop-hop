@@ -17,6 +17,13 @@ const overpassFixture={elements:[{
 }]};
 await page.route("https://overpass-api.de/**",route=>route.fulfill({status:200,contentType:"application/json",body:JSON.stringify(overpassFixture)}));
 await page.route("https://overpass.kumi.systems/**",route=>route.fulfill({status:200,contentType:"application/json",body:JSON.stringify({elements:[]})}));
+const search=async text=>{
+  await page.locator("#filterBtn").click();
+  await page.locator("#placeSearch").fill(text);
+  await page.locator("#showResultsBtn").click();
+};
+const menu=async id=>{await page.locator("#menuBtn").click();await page.locator(id).click();};
+const openCard=async name=>{await search(name);await page.locator("article.place-card").first().click();};
 let geocodeCall=0;
 await page.route("https://nominatim.openstreetmap.org/**",route=>{
   geocodeCall+=1;const lat=-37.800-geocodeCall*.002,lon=144.900+geocodeCall*.002;
@@ -27,14 +34,25 @@ try{
   await page.goto(base,{waitUntil:"domcontentloaded"});
   await page.getByRole("button",{name:"Browse without location"}).click();
   await page.waitForSelector("article.place-card");
+  // The first shop, and more after it, must be visible without scrolling.
+  assert(await page.locator(".place-card").evaluateAll(cards=>cards.filter(c=>c.getBoundingClientRect().bottom<=innerHeight).length)>=4,"Shops must be on the first phone screen");
+  await page.getByRole("button",{name:"Map",exact:true}).click();
   assert.equal(await page.locator(".map-fallback").count(),1,"List fallback should survive a missing map library");
+  // The way back to the list, and to the map, must survive a reload.
+  await page.reload({waitUntil:"domcontentloaded"});
+  assert.equal(await page.locator("#map").isVisible(),true);
+  await page.getByRole("button",{name:"List",exact:true}).click();
+  assert.equal(await page.locator("#map").isVisible(),false);
+  assert.equal(await page.getByRole("button",{name:"Map",exact:true}).isVisible(),true);
   await page.waitForFunction(()=>document.querySelector("#dataFreshness")?.textContent.toLowerCase().includes("updated today"));
-  assert.match(await page.locator("#dataFreshness").innerText(),/updated today/i);
 
-  await page.locator("#placeSearch").fill("E2E Community Shop");
+  await search("E2E Community Shop");
   assert.equal(await page.locator("article.place-card").count(),1);
-  assert.match(await page.locator(".trust-badge.source").innerText(),/OpenStreetMap/i);
-  await page.getByRole("button",{name:"Details",exact:true}).click();
+  assert.match(await page.locator(".place-facts").innerText(),/Hours listed · Access info/);
+  await page.locator("article.place-card").click();
+  assert.match(await page.locator("#modalBody").innerText(),/OpenStreetMap/i);
+  await page.locator('[data-detail-status="want"]').click();
+  assert.equal(await page.locator('[data-detail-status="want"]').getAttribute("aria-pressed"),"true");
   await page.getByText("Mo-Sa 10:00-17:00").waitFor();
   assert.equal(await page.getByRole("link",{name:"Website"}).getAttribute("href"),"https://example.org/shop");
   assert.match(await page.locator("#modalBody").innerText(),/Wheelchair accessible/);
@@ -42,13 +60,20 @@ try{
   await page.locator("#reviewNotes").fill("Great windows and a good book shelf");
   await page.locator("#saveReview").click();
 
-  await page.locator("#clearPlaceSearch").click();
+  assert.match(await page.locator(".place-mine").innerText(),/Want to go · Notes saved/);
+  await page.locator(".fav").click();
+  assert.equal(await page.locator("#modal").evaluate(m=>m.open),false,"The heart must not open the shop");
+  assert.equal(await page.locator(".fav").getAttribute("aria-pressed"),"true");
+  await page.locator("#clearFiltersBtn").click();
+  await page.locator("#filterBtn").click();
   await page.locator('[data-detail="hours"]').click();
   assert.equal(await page.locator("article.place-card").count(),1,"Hours filter should retain the mapped listing with hours");
-  await page.locator('[data-detail="all"]').click();
+  await page.locator("#showResultsBtn").click();
+  assert.match(await page.locator("#filterBtn").innerText(),/· 1$/,"An active filter must show on the main page");
+  await page.locator("#clearFiltersBtn").click();
 
   const addShop=async(name,street)=>{
-    await page.locator("#addShopBtn").click();
+    await menu("#addShopBtn");
     await page.locator("#manualName").fill(name);
     await page.locator("#manualStreet").fill(street);
     await page.locator("#manualSuburb").fill("Footscray");
@@ -68,14 +93,14 @@ try{
   await addShop("E2E Treasure Two","20 Test Street");
 
   // A half-written review survives a stray tap outside the window and a reload.
-  await page.locator("#placeSearch").fill("E2E Treasure One");
+  await openCard("E2E Treasure One");
   await page.getByRole("button",{name:"Rate / note"}).click();
   await page.locator('[data-rate="vibe"][data-value="8"]').click();
   await page.locator("#reviewNotes").fill("Half-written thought");
   await page.mouse.click(2,2);
   assert.equal(await page.locator("#modal").evaluate(m=>m.open),false);
   await page.reload({waitUntil:"domcontentloaded"});
-  await page.locator("#placeSearch").fill("E2E Treasure One");
+  await openCard("E2E Treasure One");
   await page.getByRole("button",{name:"Rate / note"}).click();
   await page.locator("#draftNote").waitFor();
   assert.equal(await page.locator("#reviewNotes").inputValue(),"Half-written thought");
@@ -85,25 +110,14 @@ try{
   assert.equal(await page.locator("#draftNote").count(),0);
   await page.locator("#modalClose").click();
 
-  // Every action in an open menu must be clickable, not hidden by the next card.
-  await page.locator("#clearPlaceSearch").click();
-  for(const width of [390,768,1280]){
-    await page.setViewportSize({width,height:844});
-    const card=page.locator(".place-card").nth(1);
-    await card.getByRole("button",{name:"More actions"}).click();
-    for(const item of await card.locator(".more-menu button").all())await item.click({trial:true});
-    await page.locator("#resultsTitle").click();
-  }
-  await page.setViewportSize({width:390,height:844});
-
   const addToHop=async name=>{
-    await page.locator("#placeSearch").fill(name);
-    await page.getByRole("button",{name:"More actions"}).click();
+    await openCard(name);
     await page.getByRole("button",{name:"＋ Add to hop"}).click();
+    await page.locator("#modalClose").click();
   };
   await addToHop("E2E Treasure One");
   await addToHop("E2E Treasure Two");
-  await page.locator("#clearPlaceSearch").click();
+  await page.locator("#clearFiltersBtn").click();
   assert.equal(await page.locator("#routeCount").innerText(),"2");
   assert.equal(await page.locator("#planRouteBtn").isEnabled(),true);
 
@@ -127,19 +141,22 @@ try{
 
   // A separate profile must neither inherit additions nor lose its own additions on switch.
   page.once("dialog",dialog=>dialog.accept("Second hopper"));
-  await page.locator("#newProfileBtn").click();
-  await page.locator("#placeSearch").fill("E2E Treasure One");
+  await menu("#newProfileBtn");
+  await page.locator("#menuSheet [data-close-sheet]").click();
+  await search("E2E Treasure One");
   assert.equal(await page.locator("article.place-card").count(),0);
   await addShop("E2E Second Profile","30 Test Street");
   const ids=await page.locator("#profileSelect option").evaluateAll(options=>options.map(o=>o.value));
+  await page.locator("#menuBtn").click();
   await page.locator("#profileSelect").selectOption(ids[0]);
-  await page.locator("#placeSearch").fill("E2E Second Profile");
+  await page.locator("#menuSheet [data-close-sheet]").click();
+  await search("E2E Second Profile");
   assert.equal(await page.locator("article.place-card").count(),0);
-  await page.locator("#placeSearch").fill("E2E Treasure One");
+  await search("E2E Treasure One");
   assert.equal(await page.locator("article.place-card").count(),1);
 
   // Reject malformed imports without changing the current profile or reloading.
-  await page.locator("#settingsBtn").click();
+  await menu("#backupBtn");
   await page.locator("#importData").setInputFiles({name:"invalid.json",mimeType:"application/json",buffer:Buffer.from(JSON.stringify({profiles:{},activeProfileId:"missing"}))});
   await page.getByText("That backup file does not look valid",{exact:true}).waitFor();
   await page.locator("#modalClose").click();
@@ -158,9 +175,10 @@ try{
     await page.screenshot({path:`test-results/list-${width}.png`,fullPage:true});
   }
   await page.setViewportSize({width:390,height:844});
+  await page.getByRole("button",{name:"Map",exact:true}).click();
 
   await page.reload({waitUntil:"domcontentloaded"});
-  await page.locator("#placeSearch").fill("E2E Treasure One");
+  await search("E2E Treasure One");
   await page.getByText("E2E Treasure One",{exact:true}).waitFor();
   assert.equal(await page.locator("#savedHopCount").innerText(),"1","Saved hops should survive reload");
 
@@ -171,7 +189,7 @@ try{
   await page.getByText("E2E Treasure One",{exact:true}).waitFor();
   assert.equal(await page.locator(".map-fallback").count(),1,"Offline app shell should retain usable list mode");
   assert.deepEqual(errors,[],`Unexpected page errors: ${errors.join(" | ")}`);
-  console.log("V2.3 browser checks passed: details, review drafts, card menus, hop recovery, filters, mapped additions, saved hops, persistence and offline shell.");
+  console.log("V2.4 browser checks passed: first screen, list/map switch, details, review drafts, hop recovery, filters, mapped additions, saved hops, persistence and offline shell.");
 }finally{
   await browser.close();
 }

@@ -11,7 +11,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
-  <link rel="stylesheet" href="styles-v2.css?v=2.3.0">
+  <link rel="stylesheet" href="styles-v2.css?v=2.4.0">
 </head>
 <body>
   <header class="topbar">
@@ -20,141 +20,147 @@
         <span class="brand-mark">OSH</span>
         <span class="brand-copy"><strong>Op-Shop-Hop</strong><small>Naarm + Victoria field notes</small></span>
       </a>
-      <div class="profile-tools">
-        <select id="profileSelect" aria-label="Active hopper"></select>
-        <button id="newProfileBtn" class="icon" type="button" aria-label="New hopper">＋</button>
-        <button id="settingsBtn" class="icon" type="button" aria-label="Settings">⚙</button>
-      </div>
+      <nav class="top-actions" aria-label="Main">
+        <button id="savedHopsBtn" type="button">Hops<span id="savedHopCount" class="count hidden">0</span></button>
+        <button id="menuBtn" type="button" data-open-sheet="menuSheet"><span aria-hidden="true">☰</span> Menu</button>
+      </nav>
     </div>
   </header>
 
   <main id="top" class="app">
     <section class="intro">
-      <div>
-        <p class="eyebrow">FIND · NOTE · HOP</p>
-        <h1>Good stuff nearby.</h1>
-        <p>Op shops, books, records, vintage and the necessary coffee.</p>
-      </div>
+      <h1>Good stuff nearby.</h1>
+      <p>Op shops, books, records, vintage and the necessary coffee.</p>
     </section>
 
-    <section class="control-card" aria-label="Location and search area">
-      <div class="origin-head">
-        <div class="origin-title">
-          <p class="eyebrow">START</p>
-          <strong id="originLabel">Choose a starting point</strong>
-          <small id="originSub">Use your location or search an address</small>
+    <section id="finder" class="finder" aria-label="Find places">
+      <div class="where">
+        <div class="where-copy">
+          <strong id="originLabel">Melbourne</strong>
+          <small id="scopeStatus" role="status" aria-live="polite">Loading field guide…</small>
         </div>
-        <div class="origin-actions">
-          <button id="useLocationBtn" class="primary" type="button">◎ Use location</button>
-          <button id="followBtn" type="button">Follow me</button>
-        </div>
+        <button id="placeBtn" type="button" data-open-sheet="placeSheet" aria-label="Change where to look">Change</button>
       </div>
 
-      <div class="location-search">
-        <input id="locationSearch" type="search" placeholder="Suburb, street or postcode" autocomplete="street-address" aria-label="Search suburb, street or postcode">
-        <button id="locationSearchBtn" type="button">Find</button>
-      </div>
-
-      <div class="scope-row" aria-label="Geographic scope">
-        <button class="scope-chip" data-scope="near" type="button">Near me</button>
-        <button class="scope-chip" data-scope="inner" type="button">Inner Melbourne</button>
-        <button class="scope-chip" data-scope="metro" type="button">Melbourne</button>
-        <button class="scope-chip" data-scope="vic" type="button">Victoria</button>
-      </div>
-
-      <div class="scope-options">
-        <label id="radiusWrap">Radius
-          <select id="radiusSelect">
-            <option value="2">2 km</option>
-            <option value="5">5 km</option>
-            <option value="10">10 km</option>
-            <option value="25">25 km</option>
-          </select>
-        </label>
-        <span id="scopeStatus" class="scope-status" role="status" aria-live="polite">Loading field guide…</span>
-      </div>
-    </section>
-
-    <section class="control-card" aria-label="Place layers">
-      <div class="layer-label">
-        <strong>What are we hunting?</strong>
+      <div class="layer-row" role="group" aria-label="What are we hunting?">
+        <label class="layer-chip" data-layer="opshop"><input type="checkbox">Op shops</label>
+        <label class="layer-chip" data-layer="books"><input type="checkbox">Books</label>
+        <label class="layer-chip" data-layer="records"><input type="checkbox">Records</label>
+        <label class="layer-chip" data-layer="vintage"><input type="checkbox">Vintage</label>
+        <label class="layer-chip" data-layer="cafe"><input type="checkbox">Cafés</label>
         <button id="allLayersBtn" type="button">Show all</button>
       </div>
-      <div class="layer-row">
-        <label class="layer-chip" data-layer="opshop"><input type="checkbox"><span>♻</span> Op shops</label>
-        <label class="layer-chip" data-layer="books"><input type="checkbox"><span>▤</span> Books</label>
-        <label class="layer-chip" data-layer="records"><input type="checkbox"><span>◉</span> Records</label>
-        <label class="layer-chip" data-layer="vintage"><input type="checkbox"><span>✦</span> Vintage</label>
-        <label class="layer-chip" data-layer="cafe"><input type="checkbox"><span>☕</span> Cafés</label>
-      </div>
-    </section>
 
-    <section class="trust-strip" aria-label="Listing data status">
-      <div class="trust-copy">
-        <span class="trust-mark" aria-hidden="true">✓</span>
-        <div><strong>Field guide data</strong><small id="dataFreshness">Curated list ready · live map update pending</small></div>
+      <div class="view-switch" role="group" aria-label="View">
+        <button data-view="list" type="button">List</button>
+        <button data-view="map" type="button">Map</button>
       </div>
-      <div class="trust-actions">
-        <button id="dataGuideBtn" class="quiet" type="button">How listings work</button>
-        <button id="refreshDataBtn" type="button">↻ Refresh</button>
+
+      <div class="results-head">
+        <h2 id="resultsTitle" class="sr-only">Melbourne</h2>
+        <p id="resultsMeta" class="result-meta">0 places</p>
+        <button id="clearFiltersBtn" class="quiet hidden" type="button">Clear</button>
+        <button id="filterBtn" type="button" data-open-sheet="filterSheet">Search &amp; filter</button>
       </div>
     </section>
 
     <div class="desktop-grid">
-      <section class="desktop-map">
-        <div class="map-panel" aria-label="Map of places">
+      <section class="desktop-map" aria-label="Map of places">
+        <div class="map-panel">
           <div id="map"></div>
-          <div class="map-overlay">
-            <span id="mapCount" class="map-badge">0 plotted</span>
-            <div class="map-tools">
-              <button id="searchMapBtn" type="button">↻ Search this map</button>
-              <button id="mapToggleBtn" type="button">Hide map</button>
-            </div>
-          </div>
+          <button id="searchMapBtn" class="hidden" type="button">Search this area</button>
+          <span id="mapCount" class="sr-only">0 plotted</span>
         </div>
       </section>
 
-      <section class="desktop-results">
-        <div class="results-head">
-          <div>
-            <p class="eyebrow">PLACES</p>
-            <h2 id="resultsTitle">Melbourne</h2>
-            <div id="resultsMeta" class="result-meta">0 places</div>
-          </div>
-          <div class="results-actions">
-            <button id="savedHopsBtn" type="button">Hops <span id="savedHopCount">0</span></button>
-            <button id="addShopBtn" type="button">＋ Add shop</button>
-            <select id="sortSelect" aria-label="Sort results"></select>
-          </div>
-        </div>
-
-        <div class="saved-row" aria-label="Saved places filter">
-          <button class="saved-chip" data-saved="all" type="button">All</button>
-          <button class="saved-chip" data-saved="loved" type="button">♥ Loved</button>
-          <button class="saved-chip" data-saved="want" type="button">Want to go</button>
-          <button class="saved-chip" data-saved="visited" type="button">Visited</button>
-        </div>
-
-        <div class="detail-filter-row" aria-label="Useful listing details filter">
-          <span>Useful details</span>
-          <button class="detail-chip" data-detail="all" type="button">All</button>
-          <button class="detail-chip" data-detail="hours" type="button">Hours listed</button>
-          <button class="detail-chip" data-detail="website" type="button">Website</button>
-          <button class="detail-chip" data-detail="access" type="button">Access info</button>
-        </div>
-
-        <div class="location-search" style="margin:.15rem 0 .55rem">
-          <input id="placeSearch" type="search" placeholder="Search these places, suburb or #tag" autocomplete="off" aria-label="Search results">
-          <button id="clearPlaceSearch" type="button">Clear</button>
-        </div>
-
+      <section class="desktop-results" aria-label="List of places">
         <section id="placeList" class="place-list" aria-live="polite"></section>
       </section>
     </div>
   </main>
 
+  <dialog id="placeSheet" class="dialog sheet" aria-labelledby="placeSheetTitle">
+    <div class="dialog-shell">
+      <div class="dialog-head"><h2 id="placeSheetTitle">Where to look</h2><button class="icon" type="button" data-close-sheet aria-label="Close">×</button></div>
+      <div class="dialog-body">
+        <button id="useLocationBtn" class="primary wide" type="button">Use my location</button>
+        <div class="location-search">
+          <input id="locationSearch" type="search" placeholder="Suburb, street or postcode" autocomplete="street-address" aria-label="Search suburb, street or postcode">
+          <button id="locationSearchBtn" type="button">Find</button>
+        </div>
+        <p id="sheetStatus" class="dialog-copy" aria-live="polite"></p>
+        <h3>Or browse an area</h3>
+        <div class="scope-row" role="group" aria-label="Area">
+          <button class="scope-chip" data-scope="near" type="button">Near me</button>
+          <button class="scope-chip" data-scope="inner" type="button">Inner Melbourne</button>
+          <button class="scope-chip" data-scope="metro" type="button">Melbourne</button>
+          <button class="scope-chip" data-scope="vic" type="button">Victoria</button>
+        </div>
+        <div id="radiusWrap" class="near-options">
+          <label>How far
+            <select id="radiusSelect">
+              <option value="2">2 km</option>
+              <option value="5">5 km</option>
+              <option value="10">10 km</option>
+              <option value="25">25 km</option>
+            </select>
+          </label>
+          <button id="followBtn" type="button">Follow me as I move</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="filterSheet" class="dialog sheet" aria-labelledby="filterSheetTitle">
+    <div class="dialog-shell">
+      <div class="dialog-head"><h2 id="filterSheetTitle">Search &amp; filter</h2><button class="icon" type="button" data-close-sheet aria-label="Close">×</button></div>
+      <div class="dialog-body">
+        <div class="location-search">
+          <input id="placeSearch" type="search" placeholder="Shop name, suburb or #tag" autocomplete="off" aria-label="Search results">
+          <button id="clearPlaceSearch" type="button">Clear</button>
+        </div>
+        <h3>Your places</h3>
+        <div class="saved-row" role="group" aria-label="Your places">
+          <button class="saved-chip" data-saved="all" type="button">All</button>
+          <button class="saved-chip" data-saved="loved" type="button">Loved</button>
+          <button class="saved-chip" data-saved="want" type="button">Want to go</button>
+          <button class="saved-chip" data-saved="visited" type="button">Visited</button>
+        </div>
+        <h3>Listing includes</h3>
+        <div class="detail-filter-row" role="group" aria-label="Listing includes">
+          <button class="detail-chip" data-detail="all" type="button">Anything</button>
+          <button class="detail-chip" data-detail="hours" type="button">Opening hours</button>
+          <button class="detail-chip" data-detail="website" type="button">Website</button>
+          <button class="detail-chip" data-detail="access" type="button">Access info</button>
+        </div>
+        <label class="field">Sort by<select id="sortSelect"></select></label>
+        <button id="showResultsBtn" class="primary wide" type="button" data-close-sheet>Show places</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="menuSheet" class="dialog sheet" aria-labelledby="menuSheetTitle">
+    <div class="dialog-shell">
+      <div class="dialog-head"><h2 id="menuSheetTitle">Menu</h2><button class="icon" type="button" data-close-sheet aria-label="Close">×</button></div>
+      <div class="dialog-body">
+        <section class="menu-group">
+          <label for="profileSelect">Who’s hopping?</label>
+          <p class="dialog-copy">Each person keeps their own ratings, notes and hops on this phone. There is no account or sign-in.</p>
+          <div class="who-row"><select id="profileSelect"></select><button id="newProfileBtn" type="button">Add a person</button></div>
+        </section>
+        <div class="menu-list">
+          <button id="addShopBtn" type="button"><strong>Add a missing shop</strong><small>For a place that isn’t in the list</small></button>
+          <button id="settingsBtn" type="button"><strong>Review form</strong><small>Choose what you rate, such as books or vibe</small></button>
+          <button id="backupBtn" type="button"><strong>Back up notes</strong><small>Save or restore a copy of everything</small></button>
+          <button id="dataGuideBtn" type="button"><strong>About the listings</strong><small id="dataFreshness">Curated list ready · live map update pending</small></button>
+        </div>
+        <button id="refreshDataBtn" class="wide" type="button">Refresh listings</button>
+      </div>
+    </div>
+  </dialog>
+
   <div id="routeTray" class="route-tray hidden" aria-live="polite">
-    <div><strong><span id="routeCount">0</span> stops in this hop</strong><small id="routeText"></small></div>
+    <div><strong><span id="routeCount">0</span> <span id="routeWord">stops</span> in this hop</strong><small id="routeText"></small></div>
     <div><button id="clearRouteBtn" type="button">Clear</button><button id="planRouteBtn" class="primary" type="button">Plan hop</button></div>
   </div>
 
@@ -183,8 +189,8 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
-  <script src="seed-stores.js?v=2.3.0"></script>
-  <script src="overpass-guard.js?v=2.3.0"></script>
-  <script src="app-v2.js?v=2.3.0"></script>
+  <script src="seed-stores.js?v=2.4.0"></script>
+  <script src="overpass-guard.js?v=2.4.0"></script>
+  <script src="app-v2.js?v=2.4.0"></script>
 </body>
 </html>

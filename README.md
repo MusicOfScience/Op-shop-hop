@@ -2,12 +2,12 @@
 
 A mobile-first Victorian op-shop field guide, personal rating notebook and hop planner.
 
-## What V2.3 does
+## What V2.4 does
 
 - Finds op shops from a curated Victorian seed list plus live OpenStreetMap/Overpass discovery.
 - Shows where listing information came from, when open-map data was refreshed and which places include hours, website or accessibility information.
 - Caches the statewide open-map layer for seven days, with a clear manual refresh control.
-- Opens map-first on mobile, with **Use my location** or **suburb / street / postcode** search.
+- Opens on a list of shops on mobile, with a List / Map switch and **Use my location** or **suburb / street / postcode** search.
 - Filters Inner Melbourne, Greater Melbourne and Victoria; sorts by suburb, name, distance, rating or recency.
 - Rates shops on a 1–10 tap scale using a per-user review form.
 - Default categories: Clothes, Books, Jewellery, Knick-knacks, Music, Electrical and Vibe.
