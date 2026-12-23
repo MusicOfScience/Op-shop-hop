@@ -15,18 +15,37 @@ await page.route('https://overpass-api.de/**',r=>r.fulfill({contentType:'applica
 try{
  await page.goto(process.env.APP_URL||'http://127.0.0.1:4173/',{waitUntil:'domcontentloaded'});
  await page.getByRole('button',{name:'Browse without location'}).click();
+ await page.waitForSelector('article.place-card');
+ await page.getByRole('button',{name:'Map',exact:true}).click();
  await page.waitForFunction(()=>document.querySelector('#mapCount')?.textContent==='1 plotted');
  assert.equal(await page.locator('.map-fallback').count(),0);
+ await page.locator('#filterBtn').click();
  await page.locator('#placeSearch').fill('not present');
- assert.equal(await page.locator('#mapCount').innerText(),'0 plotted','Map follows list filtering');
+ assert.equal(await page.locator('#mapCount').textContent(),'0 plotted','Map follows list filtering');
  await page.locator('#clearPlaceSearch').click();
- assert.equal(await page.locator('#mapCount').innerText(),'1 plotted');
+ await page.locator('#showResultsBtn').click();
+ assert.equal(await page.locator('#mapCount').textContent(),'1 plotted');
+ assert.equal(await page.locator('#searchMapBtn').isVisible(),false,'Search this area waits until the map is moved');
+ const box=await page.locator('#map').boundingBox();
+ await page.mouse.move(box.x+box.width/2,box.y+box.height/2);await page.mouse.down();await page.mouse.move(box.x+box.width/2+12,box.y+box.height/2+12,{steps:4});await page.mouse.up();
+ await page.locator('#searchMapBtn').waitFor();
+ // Nothing of ours may cover the map credit.
+ const covered=await page.evaluate(()=>{const c=document.querySelector('.maplibregl-ctrl-attrib').getBoundingClientRect();return [...document.querySelectorAll('.map-panel button')].some(b=>{const r=b.getBoundingClientRect();return r.width&&r.left<c.right&&r.right>c.left&&r.top<c.bottom&&r.bottom>c.top;});});
+ assert.equal(covered,false,'The OpenStreetMap credit must stay uncovered');
+ assert(await page.getByRole('link',{name:'OpenStreetMap'}).isVisible());
  await page.locator('#searchMapBtn').click();
  await page.waitForFunction(()=>document.querySelector('#resultsTitle')?.textContent==='This map area');
+ assert.equal(await page.locator('#originLabel').innerText(),'This map area');
+ await page.locator('#placeBtn').click();
  await page.getByRole('button',{name:'Melbourne',exact:true}).click();
- await page.locator('#placeSearch').fill('Mapped treasure');
- await page.getByRole('button',{name:'More actions'}).click();
+ // From the list, a shop opens the map on that shop, even before the map has ever loaded.
+ await page.getByRole('button',{name:'List',exact:true}).click();
+ await page.reload({waitUntil:'domcontentloaded'});
+ await page.locator('.place-card',{hasText:'Mapped treasure'}).click();
  await page.getByRole('button',{name:'Show on map',exact:true}).click();
+ await page.locator('#map').waitFor();
+ await page.waitForFunction(()=>document.querySelector('#mapCount')?.textContent==='1 plotted');
+ await page.waitForTimeout(1500);
  mkdirSync('test-results',{recursive:true});
  await page.screenshot({path:'test-results/map-mobile.png',fullPage:true});
  assert.deepEqual(errors,[]);

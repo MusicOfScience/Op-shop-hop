@@ -29,6 +29,7 @@
   const LAYER_SINGULAR = {opshop:"Op shop",books:"Bookshop",records:"Record shop",vintage:"Vintage / second-hand",cafe:"Café"};
   const LAYER_GLYPH = {opshop:"♻",books:"▤",records:"◉",vintage:"✦",cafe:"☕"};
   const SCOPE_LABEL = {near:"Near me",inner:"Inner Melbourne",metro:"Melbourne",vic:"Victoria"};
+  const SORT_LABEL = {distance:"nearest first","distance-desc":"furthest first",suburb:"by suburb",name:"A to Z",rating:"by my rating"};
   const BBOX = {
     inner:[144.83,-37.91,145.09,-37.69],
     metro:[144.42,-38.30,145.78,-37.42],
@@ -44,6 +45,9 @@
   let origin = prefs.locationChoice==="search"&&validCoordinates(prefs.searchOrigin)?prefs.searchOrigin:null;
   let map = null;
   let mapReady = false;
+  let mapStarted = false;
+  let mapViewStale = false;
+  let pendingMapPlace = null;
   let followWatch = null;
   let followMode = false;
   let currentHop = loadCurrentHop();
@@ -88,11 +92,11 @@
       }
     }catch(e){}
     const id = crypto.randomUUID ? crypto.randomUUID() : `p-${Date.now()}`;
-    return {activeProfileId:id,profiles:{[id]:{id,name:"Guest",categories:clone(DEFAULT_CATEGORIES),reviews:{},favourites:[],manualShops:[],savedHops:[],createdAt:new Date().toISOString()}}};
+    return {activeProfileId:id,profiles:{[id]:{id,name:"Me",categories:clone(DEFAULT_CATEGORIES),reviews:{},favourites:[],manualShops:[],savedHops:[],createdAt:new Date().toISOString()}}};
   }
 
   function loadPrefs(){
-    let p={scope:"metro",radius:5,saved:"all",detailFilter:"all",mapHidden:false,locationChoice:null,sort:"distance"};
+    let p={scope:"metro",radius:5,saved:"all",detailFilter:"all",view:"list",locationChoice:null,sort:"distance"};
     try{Object.assign(p,JSON.parse(localStorage.getItem(PREF_KEY))||{});}catch(e){}
     if(!Array.isArray(p.layers) || !p.layers.length){
       try{const old=JSON.parse(localStorage.getItem(LEGACY_LAYER_KEY));if(Array.isArray(old)&&old.length)p.layers=old.filter(x=>LAYERS.includes(x));}catch(e){}
@@ -101,6 +105,7 @@
     p.layers=p.layers.filter(x=>LAYERS.includes(x));if(!p.layers.length)p.layers=["opshop"];
     if(!Object.hasOwn(SCOPE_LABEL,p.scope))p.scope="metro";
     if(![2,5,10,25].includes(Number(p.radius)))p.radius=5;
+    if(!["list","map"].includes(p.view))p.view="list";
     if(!["all","loved","want","visited"].includes(p.saved))p.saved="all";
     if(!["all","hours","website","access"].includes(p.detailFilter))p.detailFilter="all";
     if(!["distance","distance-desc","suburb","rating","name"].includes(p.sort))p.sort="suburb";
@@ -110,7 +115,7 @@
   function writeStorage(key,value){
     try{localStorage.setItem(key,JSON.stringify(value));return true;}
     catch(e){if(key.startsWith(PROFILE_KEY)){
-      let alert=$("storageStatus");if(!alert){alert=document.createElement("p");alert.id="storageStatus";alert.setAttribute("role","alert");document.querySelector(".trust-strip")?.after(alert);}
+      let alert=$("storageStatus");if(!alert){alert=document.createElement("p");alert.id="storageStatus";alert.setAttribute("role","alert");$("finder")?.append(alert);}
       alert.textContent="Changes could not be saved on this device. Export a backup before closing.";
     }return false;}
   }
@@ -310,7 +315,7 @@
       map=new maplibregl.Map({
         container:"map",
         style:{version:8,sources:{osm:{type:"raster",tiles:["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],tileSize:256,attribution:'© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'}},layers:[{id:"osm-base",type:"raster",source:"osm"}]},
-        center:[144.9631,-37.8136],zoom:10.5,attributionControl:true
+        center:[144.9631,-37.8136],zoom:10.5,attributionControl:{compact:false}
       });
       map.addControl(new maplibregl.NavigationControl({showCompass:false}),"top-right");
     }catch(e){showMapFallback("The interactive map is unavailable on this device.");return;}
@@ -343,14 +348,26 @@
         },0);
       });
       if(window.ResizeObserver)new ResizeObserver(()=>map?.resize()).observe($("map"));
+      // Offer a new search only once the person has moved the map themselves.
+      map.on("moveend",e=>{if(e.originalEvent)$("searchMapBtn").classList.remove("hidden");});
       updateMapData();applyScopeView();
+      if(pendingMapPlace){const p=pendingMapPlace;pendingMapPlace=null;flyToPlace(p);}
     });
   }
+
+  // On a phone the map loads the first time it is opened; on wide screens it sits beside the list.
+  function mapVisible(){return $("map").getClientRects().length>0;}
+  function syncMapView(){
+    if(!mapVisible())return;
+    if(!mapStarted){mapStarted=true;initMap();return;}
+    if(mapReady){map.resize();if(mapViewStale)applyScopeView();}
+  }
+  function setView(view){prefs.view=view;savePrefs();syncControls();syncMapView();}
 
   function showMapFallback(message){
     mapReady=false;map=null;
     const host=$("map");host.classList.add("map-fallback");host.innerHTML=`<div><strong>Map unavailable</strong><span>${esc(message)} You can still search, browse, save and plan from the list.</span></div>`;
-    $("mapCount").textContent="List mode";$("searchMapBtn").disabled=true;
+    $("mapCount").textContent="List mode";$("searchMapBtn").classList.add("hidden");
     setStatus(`${message} The list is ready.`);
   }
 
@@ -367,10 +384,12 @@
 
   function applyScopeView(){
     if(!mapReady)return;
+    if(!mapVisible()){mapViewStale=true;return;}
+    mapViewStale=false;$("searchMapBtn").classList.add("hidden");
     if(prefs.scope==="near"&&origin){
       const pts=filtered.filter(p=>p.lat!=null).slice(0,30);
       const b=new maplibregl.LngLatBounds([origin.lon,origin.lat],[origin.lon,origin.lat]);pts.forEach(p=>b.extend([p.lon,p.lat]));
-      if(pts.length)map.fitBounds(b,{padding:42,maxZoom:14,duration:0});else map.jumpTo({center:[origin.lon,origin.lat],zoom:13});
+      if(pts.length)map.fitBounds(b,{padding:{top:42,bottom:42,left:32,right:64},maxZoom:14,duration:0});else map.jumpTo({center:[origin.lon,origin.lat],zoom:13});
     }else{
       const b=BBOX[prefs.scope]||BBOX.metro;map.fitBounds([[b[0],b[1]],[b[2],b[3]]],{padding:24,duration:0});
     }
@@ -412,14 +431,14 @@
       // Victoria is never empty, so treat that as a failed refresh and keep the last good list.
       if(!parsed.length)throw new Error("Empty statewide response");
       const savedAt=Date.now();
-      writeStorage(VIC_CACHE_KEY,{savedAt,places:parsed});dataSnapshot={savedAt,count:parsed.length,mode:"live"};mergePlaces(parsed);render();renderDataStatus();setStatus(`Victoria refreshed · ${parsed.length} mapped second-hand places`);
+      writeStorage(VIC_CACHE_KEY,{savedAt,places:parsed});dataSnapshot={savedAt,count:parsed.length,mode:"live"};mergePlaces(parsed);render();renderDataStatus();setStatus("Listings updated today");
     }catch(e){if(superseded(e))return;dataSnapshot.mode=dataSnapshot.savedAt?"stale":"unavailable";renderDataStatus();setStatus("Using saved/curated shop data; the Victoria refresh is temporarily unavailable.");}
   }
 
   async function refreshListings(){
     const btn=$("refreshDataBtn");btn.disabled=true;btn.textContent="Refreshing…";
     try{await refreshVictoriaBase(true);if(prefs.scope==="near"&&origin)await discoverNear(true);else await discoverOverview();}
-    finally{btn.disabled=false;btn.textContent="↻ Refresh";renderDataStatus();}
+    finally{btn.disabled=false;btn.textContent="Refresh listings";renderDataStatus();}
   }
 
   function localQueryParts(includeCafe=true){
@@ -440,7 +459,7 @@
     const body=parts.map(p=>`nwr(around:${metres},${origin.lat},${origin.lon})${p};`).join("");
     try{
       const data=await overpass(`[out:json][timeout:28];(${body});out center tags;`);if(serial!==requestSerial)return;
-      mergePlaces((data.elements||[]).map(osmPlace).filter(Boolean));cacheLocalPlaces();lastNearDiscovery={lat:origin.lat,lon:origin.lon,radius:prefs.radius,layers:prefs.layers.slice().sort().join(",")};render();applyScopeView();setStatus(`Near me · ${filtered.length} places in this view`);
+      mergePlaces((data.elements||[]).map(osmPlace).filter(Boolean));cacheLocalPlaces();lastNearDiscovery={lat:origin.lat,lon:origin.lon,radius:prefs.radius,layers:prefs.layers.slice().sort().join(",")};render();applyScopeView();setStatus("Listings near here are up to date");
     }catch(e){if(serial!==requestSerial)return;setStatus("Local open-map discovery could not refresh just now; showing saved and official data.");}
   }
 
@@ -465,30 +484,30 @@
     const b=map.getBounds(),z=map.getZoom();
     const includeCafe=z>=12.2;
     const parts=localQueryParts(includeCafe).filter(x=>!x.includes('shop"="charity')&&!x.includes('second_hand')&&!x.includes('shop"="clothes')||z>=10);
-    if(!parts.length){mapSearchBounds=[b.getWest(),b.getSouth(),b.getEast(),b.getNorth()];render();setStatus("Showing cached listings in this map area · zoom in to refresh local shops and cafés.");return;}
+    if(!parts.length){mapSearchBounds=[b.getWest(),b.getSouth(),b.getEast(),b.getNorth()];$("searchMapBtn").classList.add("hidden");syncControls();render();setStatus("Showing cached listings in this map area · zoom in to refresh local shops and cafés.");return;}
     const south=b.getSouth(),west=b.getWest(),north=b.getNorth(),east=b.getEast();
     setStatus(includeCafe?"Searching this map area…":"Searching this map area · cafés load when zoomed in…");
     const body=parts.map(p=>`nwr(${south},${west},${north},${east})${p};`).join("");
-    try{const data=await overpass(`[out:json][timeout:25];(${body});out center tags;`);mergePlaces((data.elements||[]).map(osmPlace).filter(Boolean));mapSearchBounds=[west,south,east,north];cacheLocalPlaces();render();setStatus(`Map area refreshed · ${filtered.length} places in this view`);}catch(e){if(superseded(e))return;setStatus("Map-area discovery is temporarily unavailable; the previous results are unchanged.");}
+    try{const data=await overpass(`[out:json][timeout:25];(${body});out center tags;`);mergePlaces((data.elements||[]).map(osmPlace).filter(Boolean));mapSearchBounds=[west,south,east,north];$("searchMapBtn").classList.add("hidden");cacheLocalPlaces();syncControls();render();setStatus("Showing the area you searched on the map");}catch(e){if(superseded(e))return;setStatus("Map-area discovery is temporarily unavailable; the previous results are unchanged.");}
   }
 
-  function setStatus(s){$("scopeStatus").textContent=s;}
+  function setStatus(s){$("scopeStatus").textContent=s;const sheet=$("sheetStatus");if(sheet)sheet.textContent=s;}
 
   function requestLocation({silent=false}={}){
     if(!navigator.geolocation){setStatus("Location is not available in this browser.");return Promise.reject(new Error("no geolocation"));}
     if(!silent)setStatus("Finding your location…");
     return new Promise((resolve,reject)=>navigator.geolocation.getCurrentPosition(async pos=>{
-      mapSearchBounds=null;origin={lat:pos.coords.latitude,lon:pos.coords.longitude,label:"your location"};prefs.scope="near";prefs.locationChoice="use";savePrefs();syncControls();render();applyScopeView();resolve(origin);discoverNear(true);
+      mapSearchBounds=null;origin={lat:pos.coords.latitude,lon:pos.coords.longitude,label:"your location"};prefs.scope="near";prefs.locationChoice="use";savePrefs();syncControls();render();applyScopeView();$("placeSheet").close();resolve(origin);discoverNear(true);
     },err=>{setStatus(err.code===1?"Location is off. Search an address or browse Melbourne/Victoria.":"Couldn’t get a reliable location just now.");reject(err);},{enableHighAccuracy:true,timeout:12000,maximumAge:120000}));
   }
 
   function startFollow(){
-    if(followWatch!=null){navigator.geolocation.clearWatch(followWatch);followWatch=null;followMode=false;$("followBtn").classList.remove("active");$("followBtn").textContent="Follow me";return;}
+    if(followWatch!=null){navigator.geolocation.clearWatch(followWatch);followWatch=null;followMode=false;$("followBtn").classList.remove("active");$("followBtn").textContent="Follow me as I move";renderWhere();return;}
     if(!navigator.geolocation){toast("Location is not available");return;}
-    followMode=true;$("followBtn").classList.add("active");$("followBtn").textContent="Stop following";
+    followMode=true;$("followBtn").classList.add("active");$("followBtn").textContent="Stop following me";renderWhere();
     followWatch=navigator.geolocation.watchPosition(pos=>{
       const next={lat:pos.coords.latitude,lon:pos.coords.longitude,label:"your location"};const moved=origin?haversine(origin.lat,origin.lon,next.lat,next.lon):99;mapSearchBounds=null;origin=next;prefs.scope="near";prefs.locationChoice="use";savePrefs();syncControls();render();if(moved>1.2)discoverNear(true);if(mapReady)map.easeTo({center:[origin.lon,origin.lat],duration:250});
-    },()=>{navigator.geolocation.clearWatch(followWatch);followWatch=null;followMode=false;$("followBtn").classList.remove("active");$("followBtn").textContent="Follow me";toast("Live location stopped; try Use location or address search");},{enableHighAccuracy:true,maximumAge:15000,timeout:15000});
+    },()=>{navigator.geolocation.clearWatch(followWatch);followWatch=null;followMode=false;$("followBtn").classList.remove("active");$("followBtn").textContent="Follow me as I move";renderWhere();toast("Live location stopped; try an address search");},{enableHighAccuracy:true,maximumAge:15000,timeout:15000});
   }
 
   let geocodeSerial=0;
@@ -499,7 +518,7 @@
     try{
       const res=await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&countrycodes=au&limit=1&q=${encodeURIComponent(q+", Victoria, Australia")}`,{headers:{"Accept":"application/json"},signal:controller.signal});
       if(!res.ok)throw new Error("geocode");const items=await res.json();if(serial!==geocodeSerial)return;if(!items.length||!validCoordinates({lat:Number(items[0].lat),lon:Number(items[0].lon)})){setStatus("I couldn’t find that place in Victoria.");return;}
-      mapSearchBounds=null;origin={lat:Number(items[0].lat),lon:Number(items[0].lon),label:q};prefs.scope="near";prefs.locationChoice="search";prefs.searchOrigin=origin;savePrefs();syncControls();render();await discoverNear(true);applyScopeView();
+      mapSearchBounds=null;origin={lat:Number(items[0].lat),lon:Number(items[0].lon),label:q};prefs.scope="near";prefs.locationChoice="search";prefs.searchOrigin=origin;savePrefs();syncControls();render();$("placeSheet").close();await discoverNear(true);applyScopeView();
     }catch(e){if(serial===geocodeSerial)setStatus("Address search is temporarily unavailable.");}finally{clearTimeout(timer);}
   }
 
@@ -530,23 +549,35 @@
   function render(){
     filtered=filteredPlaces();
     renderCards();updateMapData();renderRouteTray();
-    $("resultsTitle").textContent=mapSearchBounds?"This map area":prefs.scope==="near"?(origin?`Near ${origin.label}`:"Near me"):SCOPE_LABEL[prefs.scope];
-    const mapped=filtered.filter(p=>p.lat!=null).length;
-    $("resultsMeta").textContent=`${filtered.length} ${filtered.length===1?"place":"places"}${mapped!==filtered.length?` · ${mapped} mapped`:""} · ${prefs.layers.map(x=>LAYER_LABEL[x]).join(" + ")}`;
-    $("savedHopCount").textContent=profile().savedHops?.length||0;
+    renderWhere();
+    const mapped=filtered.filter(p=>p.lat!=null).length,count=`${filtered.length} ${filtered.length===1?"place":"places"}`;
+    $("resultsMeta").textContent=`${count} · ${SORT_LABEL[prefs.sort]}${mapped!==filtered.length?` · ${mapped} on map`:""}`;
+    $("showResultsBtn").textContent=`Show ${count}`;
+    const active=(prefs.saved!=="all")+(prefs.detailFilter!=="all")+!!$("placeSearch").value.trim();
+    $("filterBtn").textContent=active?`Search & filter · ${active}`:"Search & filter";$("clearFiltersBtn").classList.toggle("hidden",!active);
+    const hops=profile().savedHops?.length||0;$("savedHopCount").textContent=hops;$("savedHopCount").classList.toggle("hidden",!hops);
     renderDataStatus();
   }
 
+  function renderWhere(){
+    const near=prefs.scope==="near"&&!mapSearchBounds;
+    const where=mapSearchBounds?"This map area":near?(!origin||origin.label==="your location"?"Near me":`Near ${origin.label}`):SCOPE_LABEL[prefs.scope];
+    $("resultsTitle").textContent=where;
+    $("originLabel").textContent=near&&origin?`${followMode?"Following me":where} · within ${prefs.radius} km`:where;
+  }
+  function clearFilters(){prefs.saved="all";prefs.detailFilter="all";$("placeSearch").value="";savePrefs();syncControls();render();}
+
   function renderCards(){
     const host=$("placeList");const p=profile();
-    if(!filtered.length){host.innerHTML=`<div class="empty"><strong>No places in this view.</strong><br>Try another layer, widen the radius, or choose a broader area.</div>`;return;}
+    if(!filtered.length){host.innerHTML=`<div class="empty"><strong>No places in this view.</strong><br>Try another kind of shop, look further away, or clear your filters.</div>`;return;}
     host.innerHTML=filtered.map(x=>{
       const addr=displayAddress(x),r=p.reviews?.[x.id],avg=reviewAverage(r),fav=(p.favourites||[]).includes(x.id),inHop=routeIds.has(x.id);
-      const distance=prefs.scope==="near"&&origin&&x.lat!=null?`<p class="place-distance">${distanceLabel(distanceFromOrigin(x))} away</p>`:"";
-      const rating=x.layer==="opshop"?(avg?`<div class="card-rating"><strong>${avg.toFixed(1)}</strong>/10 · ${Object.keys(r?.ratings||{}).length} criteria</div>`:`<div class="card-rating">Not rated yet</div>`):(r?.notes?`<div class="card-rating">Saved in your field notes</div>`:`<div class="card-rating">Noted as a ${LAYER_SINGULAR[x.layer].toLowerCase()}</div>`);
-      const tags=(r?.tags||[]).slice(0,5).map(t=>`<span class="tag">${tagGlyph(t)} #${esc(t)}</span>`).join("");
-      const trust=`<div class="trust-badges"><span class="trust-badge source">${x.manual?"✎":"✓"} ${esc(sourceLabel(x))}</span>${x.opening_hours?'<span class="trust-badge hours">◷ Hours listed</span>':""}${x.wheelchair?'<span class="trust-badge access">♿ Access info</span>':""}</div>`;
-      return `<article class="place-card ${highlightedPlaceId===x.id?"highlighted":""}" data-place="${esc(x.id)}" data-layer="${esc(x.layer)}"><div class="card-head"><div class="card-copy"><div class="place-type">${LAYER_GLYPH[x.layer]} ${esc(LAYER_SINGULAR[x.layer])}</div><h3 class="place-name">${esc(x.name)}</h3><p class="place-address ${addr.missing?"missing":""}">${esc(addr.text)}</p>${distance}</div><button class="fav ${fav?"on":""}" data-action="fav" data-id="${esc(x.id)}" aria-label="${fav?"Remove from loved places":"Add to loved places"}" aria-pressed="${fav}">${fav?"♥":"♡"}</button></div>${trust}${rating}<div class="tags">${tags}</div><div class="card-actions"><button class="primary" data-action="details" data-id="${esc(x.id)}">Details</button><button data-action="review" data-id="${esc(x.id)}">${x.layer==="opshop"?"Rate / note":"Save / note"}</button><button data-action="directions" data-id="${esc(x.id)}">Directions</button><div class="more-wrap"><button class="icon" data-action="more" data-id="${esc(x.id)}" aria-label="More actions" aria-expanded="false">•••</button><div class="more-menu hidden" data-menu="${esc(x.id)}"><button data-action="directions" data-id="${esc(x.id)}">Directions</button><button data-action="map" data-id="${esc(x.id)}">Show on map</button><button data-action="hop" data-id="${esc(x.id)}">${inHop?"✓ Remove from hop":"＋ Add to hop"}</button><button data-action="around" data-id="${esc(x.id)}">Around here</button><button data-action="status-want" data-id="${esc(x.id)}">${r?.status==="want"?"✓ ":""}Want to go</button><button data-action="status-visited" data-id="${esc(x.id)}">${r?.status==="visited"?"✓ ":""}Visited</button></div></div></div></article>`;
+      const distance=prefs.scope==="near"&&origin&&x.lat!=null?`<strong class="place-distance">${distanceLabel(distanceFromOrigin(x))}</strong> · `:"";
+      const status={want:"Want to go",visited:"Visited",skip:"Skipped"}[r?.status];
+      const facts=[prefs.layers.length>1||x.layer!=="opshop"?LAYER_SINGULAR[x.layer]:"",x.manual?"Added by you":"",x.opening_hours?"Hours listed":"",x.wheelchair?"Access info":""].filter(Boolean).join(" · ");
+      const mine=[inHop?"In your hop":"",avg?`${avg.toFixed(1)}/10`:"",status||"",r?.notes?"Notes saved":""].filter(Boolean).join(" · ");
+      const tags=(r?.tags||[]).slice(0,5).map(t=>`<span class="tag">#${esc(t)}</span>`).join("");
+      return `<article class="place-card ${highlightedPlaceId===x.id?"highlighted":""}" data-place="${esc(x.id)}" data-layer="${esc(x.layer)}"><div class="card-copy"><h3 class="place-name"><button type="button" data-action="details" data-id="${esc(x.id)}">${esc(x.name)}</button></h3><p class="place-address ${addr.missing?"missing":""}">${distance}${esc(addr.text)}</p>${facts?`<p class="place-facts">${esc(facts)}</p>`:""}${mine?`<p class="place-mine">${esc(mine)}</p>`:""}${tags?`<div class="tags">${tags}</div>`:""}</div><button class="fav ${fav?"on":""}" type="button" data-action="fav" data-id="${esc(x.id)}" aria-label="${fav?"Remove from loved places":"Add to loved places"}: ${esc(x.name)}" aria-pressed="${fav}">${fav?"♥":"♡"}</button></article>`;
     }).join("");
   }
 
@@ -558,9 +589,10 @@
     qa("[data-saved]").forEach(b=>{const active=b.dataset.saved===prefs.saved;b.classList.toggle("active",active);b.setAttribute("aria-pressed",String(active));});
     qa("[data-detail]").forEach(b=>{const active=b.dataset.detail===(prefs.detailFilter||"all");b.classList.toggle("active",active);b.setAttribute("aria-pressed",String(active));});
     $("radiusWrap").classList.toggle("hidden",prefs.scope!=="near");$("radiusSelect").value=String(prefs.radius);
-    document.body.classList.toggle("map-hidden",!!prefs.mapHidden);$("mapToggleBtn").textContent=prefs.mapHidden?"Show map":"Hide map";$("mapToggleBtn").setAttribute("aria-pressed",String(!prefs.mapHidden));
-    if(origin){$("originLabel").textContent=prefs.scope==="near"?"Near me":"Location ready";$("originSub").textContent=origin.label==="your location"?"Using your current location":`Starting near ${origin.label}`;}
-    else{$("originLabel").textContent="Choose a starting point";$("originSub").textContent=prefs.locationChoice==="browse"?"Browsing without location":"Use your location or search an address";}
+    document.body.dataset.view=prefs.view;
+    qa("[data-view]").forEach(b=>{if(b!==document.body)b.setAttribute("aria-pressed",String(b.dataset.view===prefs.view));});
+    const nearChip=document.querySelector('[data-scope="near"]');nearChip.classList.toggle("hidden",!origin);if(origin)nearChip.textContent=origin.label==="your location"?"Near me":`Near ${origin.label}`;
+    $("allLayersBtn").textContent=prefs.layers.length===LAYERS.length?"Just op shops":"Show all";
     renderSortOptions();
   }
 
@@ -588,7 +620,7 @@
   function toggleFavourite(id){const p=profile();p.favourites ||= [];const i=p.favourites.indexOf(id);i>=0?p.favourites.splice(i,1):p.favourites.push(id);saveProfiles();render();}
   function setQuickStatus(id,status){const p=profile();p.reviews[id] ||= {ratings:{},notes:"",tags:[]};p.reviews[id].status=p.reviews[id].status===status?"":status;p.reviews[id].updatedAt=new Date().toISOString();saveProfiles();render();}
   function toggleHop(id){const ids=new Set(routeIds);ids.has(id)?ids.delete(id):ids.add(id);setHop(ids);render();}
-  function renderRouteTray(){const tray=$("routeTray");const ps=[...routeIds].map(placeById).filter(Boolean);tray.classList.toggle("hidden",!ps.length);$("routeCount").textContent=ps.length;$("routeText").textContent=ps.length<2?"Add another stop to plan a hop":`${[...new Set(ps.map(x=>x.suburb).filter(Boolean))].slice(0,3).join(" · ")}`;$("planRouteBtn").disabled=ps.filter(x=>x.lat!=null).length<2;}
+  function renderRouteTray(){const tray=$("routeTray");const ps=[...routeIds].map(placeById).filter(Boolean);tray.classList.toggle("hidden",!ps.length);$("routeCount").textContent=ps.length;$("routeWord").textContent=ps.length===1?"stop":"stops";$("routeText").textContent=ps.length<2?"Add another stop to plan a hop":`${[...new Set(ps.map(x=>x.suburb).filter(Boolean))].slice(0,3).join(" · ")}`;$("planRouteBtn").disabled=ps.filter(x=>x.lat!=null).length<2;}
 
   function openReview(place){
     const p=profile();const existing=p.reviews?.[place.id]||{ratings:{},notes:"",tags:[],status:"",customRatings:[]};const tidy=r=>{const c=clone(r);c.ratings||={};c.tags||=[];c.customRatings||=[];return c;};
@@ -632,10 +664,13 @@
 
   function openDetails(place){
     const addr=displayAddress(place),website=safeUrl(place.website),review=profile().reviews?.[place.id];
-    const status={want:"Want to go",visited:"Visited",skip:"Skipped"}[review?.status]||"Not marked";
+    const avg=reviewAverage(review);
+    const pressed=on=>`aria-pressed="${on}" class="${on?"active":""}"`;
     const checked=place.checkedAt?dateLabel(place.checkedAt):(dataSnapshot.savedAt&&place.osm?dateLabel(dataSnapshot.savedAt):"Not recorded");
-    setModal(place.name,()=>`<div class="detail-hero"><div class="place-type">${LAYER_GLYPH[place.layer]} ${esc(LAYER_SINGULAR[place.layer])}</div><h3>${esc(place.name)}</h3><div>${esc(addr.text)}</div></div><div class="detail-grid"><div class="detail-cell"><small>Listing source</small><strong>${esc(sourceLabel(place))}</strong></div><div class="detail-cell"><small>Last map check</small><strong>${esc(checked)}</strong></div><div class="detail-cell wide"><small>Opening hours</small><strong>${esc(place.opening_hours||"Not listed—confirm before travelling")}</strong></div><div class="detail-cell"><small>Accessibility</small><strong>${esc(accessLabel(place.wheelchair))}</strong></div><div class="detail-cell"><small>Your status</small><strong>${esc(status)}</strong></div>${place.operator?`<div class="detail-cell wide"><small>Operator</small><strong>${esc(place.operator)}</strong></div>`:""}</div><div class="data-note">${esc(sourceNote(place))}</div><div class="dialog-actions" style="justify-content:flex-start">${website?`<a class="button-link" href="${esc(website)}" target="_blank" rel="noopener">Website</a>`:""}<button type="button" id="detailDirections">Directions</button><button type="button" id="detailHop">${routeIds.has(place.id)?"Remove from hop":"＋ Add to hop"}</button><button type="button" id="detailReview" class="primary">${place.layer==="opshop"?"Rate / note":"Save / note"}</button></div>`);
-    const body=$("modalBody");body.addEventListener("click",e=>{if(e.target.id==="detailDirections"){$("modal").close();openDirections(place);}if(e.target.id==="detailReview"){$("modal").close();openReview(place);}if(e.target.id==="detailHop"){toggleHop(place.id);e.target.textContent=routeIds.has(place.id)?"Remove from hop":"＋ Add to hop";toast(routeIds.has(place.id)?"Added to hop":"Removed from hop");}});$("modal").showModal();
+    setModal(place.name,()=>`<div class="detail-hero"><div class="place-type">${LAYER_GLYPH[place.layer]} ${esc(LAYER_SINGULAR[place.layer])}</div><h3>${esc(place.name)}</h3><div>${esc(addr.text)}</div>${avg?`<div><strong>Your rating: ${avg.toFixed(1)}/10</strong></div>`:""}</div><div class="detail-actions"><button type="button" id="detailReview" class="primary">${place.layer==="opshop"?"Rate / note":"Save / note"}</button><button type="button" id="detailHop">${routeIds.has(place.id)?"Remove from hop":"＋ Add to hop"}</button><button type="button" id="detailDirections">Directions</button>${place.lat!=null?'<button type="button" id="detailMap">Show on map</button>':""}<button type="button" data-detail-status="want" ${pressed(review?.status==="want")}>Want to go</button><button type="button" data-detail-status="visited" ${pressed(review?.status==="visited")}>Visited</button></div><div class="detail-grid"><div class="detail-cell"><small>Listing source</small><strong>${esc(sourceLabel(place))}</strong></div><div class="detail-cell"><small>Last map check</small><strong>${esc(checked)}</strong></div><div class="detail-cell wide"><small>Opening hours</small><strong>${esc(place.opening_hours||"Not listed—confirm before travelling")}</strong></div><div class="detail-cell wide"><small>Accessibility</small><strong>${esc(accessLabel(place.wheelchair))}</strong></div>${place.operator?`<div class="detail-cell wide"><small>Operator</small><strong>${esc(place.operator)}</strong></div>`:""}</div><div class="data-note">${esc(sourceNote(place))}</div><div class="dialog-actions" style="justify-content:flex-start">${website?`<a class="button-link" href="${esc(website)}" target="_blank" rel="noopener">Website</a>`:""}${place.lat!=null?'<button type="button" id="detailAround">Cafés, books and records nearby</button>':""}</div>`);
+    const body=$("modalBody");body.addEventListener("click",e=>{if(e.target.id==="detailDirections"){$("modal").close();openDirections(place);}if(e.target.id==="detailReview"){$("modal").close();openReview(place);}if(e.target.id==="detailMap"){$("modal").close();showOnMap(place);}if(e.target.id==="detailAround"){$("modal").close();openAround(place);}
+      const mark=e.target.dataset.detailStatus;if(mark){setQuickStatus(place.id,mark);body.querySelectorAll("[data-detail-status]").forEach(b=>{const on=profile().reviews[place.id].status===b.dataset.detailStatus;b.classList.toggle("active",on);b.setAttribute("aria-pressed",String(on));});}
+      if(e.target.id==="detailHop"){toggleHop(place.id);e.target.textContent=routeIds.has(place.id)?"Remove from hop":"＋ Add to hop";toast(routeIds.has(place.id)?"Added to hop":"Removed from hop");}});$("modal").showModal();
   }
 
   function openDataGuide(){
@@ -683,9 +718,11 @@
   }
   function paintHighlightedCard(){qa("[data-place]").forEach(card=>card.classList.toggle("highlighted",card.dataset.place===highlightedPlaceId));}
   function showOnMap(place){
-    if(!mapReady||place.lat==null){toast(place.lat==null?"This place needs map coordinates first":"The interactive map is unavailable");return;}
-    prefs.mapHidden=false;savePrefs();syncControls();map.flyTo({center:[place.lon,place.lat],zoom:15});focusPlaceCard(place.id,false);$("map").scrollIntoView({behavior:"smooth",block:"center"});
+    if(place.lat==null){toast("This place needs map coordinates first");return;}
+    pendingMapPlace=place;setView("map");$("map").scrollIntoView({behavior:"smooth",block:"center"});
+    if(mapReady){pendingMapPlace=null;flyToPlace(place);}else if(!map){pendingMapPlace=null;toast("The interactive map is unavailable");}
   }
+  function flyToPlace(place){map.flyTo({center:[place.lon,place.lat],zoom:15});focusPlaceCard(place.id,false);}
 
   function openAddShop(){
     setModal("Add a missing op shop",()=>`<p class="dialog-copy">Add a place to this hopper profile. It stays on this device and is included in your exported backup.</p><label class="field">Shop name<input id="manualName" autocomplete="organization" required></label><label class="field">Street address<input id="manualStreet" autocomplete="street-address"></label><div class="inline-fields"><label class="field">Suburb<input id="manualSuburb" autocomplete="address-level2" required></label><label class="field">Postcode<input id="manualPostcode" inputmode="numeric" maxlength="4" autocomplete="postal-code"></label></div><label class="field">Website (optional)<input id="manualWebsite" type="url" inputmode="url" placeholder="https://"></label><div class="dialog-actions"><button type="button" id="saveManualShop" class="primary">Add shop</button></div>`);
@@ -707,19 +744,26 @@
 
   function openSettings(){
     const p=profile();const rows=(p.categories||DEFAULT_CATEGORIES).map((c,i)=>`<div class="category-row" data-cat="${i}"><input value="${esc(c.name)}" aria-label="Category name"><select><option value="always" ${c.mode==="always"?"selected":""}>Always</option><option value="adhoc" ${c.mode==="adhoc"?"selected":""}>Ad hoc</option><option value="hidden" ${c.mode==="hidden"?"selected":""}>Hidden</option></select><button type="button" data-delete-cat="${i}">×</button></div>`).join("");
-    setModal("Your review form",()=>`<p class="dialog-copy">Always = shown in every op-shop review. Ad hoc = optional. Hidden = kept out of the way.</p><div class="category-settings" id="categoryRows">${rows}</div><div class="dialog-actions" style="justify-content:flex-start"><button type="button" id="addCategory">＋ Category</button><button type="button" id="resetCategories">Reset defaults</button></div><hr style="border:0;border-top:1px solid var(--line);margin:1rem 0"><h3>Profiles & backup</h3><div class="dialog-copy">Your notes remain on this device unless you export them.</div><div class="dialog-actions" style="justify-content:flex-start"><button type="button" id="exportData">Export JSON</button><button type="button" id="exportRecovery">Export pre-import recovery</button><label><input type="file" id="importData" accept="application/json" hidden><button type="button" id="importDataBtn">Import JSON</button></label></div><div class="dialog-actions"><button type="button" id="saveSettings" class="primary">Save settings</button></div>`);
+    setModal("Your review form",()=>`<p class="dialog-copy">Always = shown in every op-shop review. Ad hoc = optional. Hidden = kept out of the way.</p><div class="category-settings" id="categoryRows">${rows}</div><div class="dialog-actions" style="justify-content:flex-start"><button type="button" id="addCategory">＋ Category</button><button type="button" id="resetCategories">Reset defaults</button></div><div class="dialog-actions"><button type="button" id="saveSettings" class="primary">Save settings</button></div>`);
     const body=$("modalBody");let cats=clone(p.categories||DEFAULT_CATEGORIES);
     const redraw=()=>{body.querySelector("#categoryRows").innerHTML=cats.map((c,i)=>`<div class="category-row" data-cat="${i}"><input value="${esc(c.name)}"><select><option value="always" ${c.mode==="always"?"selected":""}>Always</option><option value="adhoc" ${c.mode==="adhoc"?"selected":""}>Ad hoc</option><option value="hidden" ${c.mode==="hidden"?"selected":""}>Hidden</option></select><button type="button" data-delete-cat="${i}">×</button></div>`).join("");};
     body.addEventListener("input",e=>{const row=e.target.closest("[data-cat]");if(!row)return;const i=Number(row.dataset.cat);if(e.target.tagName==="INPUT")cats[i].name=e.target.value;if(e.target.tagName==="SELECT")cats[i].mode=e.target.value;});
     body.addEventListener("change",e=>{const row=e.target.closest("[data-cat]");if(row&&e.target.tagName==="SELECT")cats[Number(row.dataset.cat)].mode=e.target.value;});
-    body.addEventListener("click",e=>{const del=e.target.closest("[data-delete-cat]");if(del){cats.splice(Number(del.dataset.deleteCat),1);redraw();return;}if(e.target.id==="addCategory"){cats.push({id:`custom-${Date.now()}`,name:"New category",mode:"adhoc"});redraw();return;}if(e.target.id==="resetCategories"){cats=clone(DEFAULT_CATEGORIES);redraw();return;}if(e.target.id==="saveSettings"){p.categories=cats.filter(c=>c.name.trim()).map(c=>({...c,name:c.name.trim()}));saveProfiles();$("modal").close();toast("Review form saved");return;}if(e.target.id==="exportData"){exportData();return;}if(e.target.id==="exportRecovery"){try{const old=JSON.parse(localStorage.getItem(PROFILE_KEY+"-before-import"));if(!validProfileState(old))throw new Error();exportData(old);}catch(err){toast("No pre-import recovery backup is available");}return;}if(e.target.id==="importDataBtn"){body.querySelector("#importData").click();return;}});
+    body.addEventListener("click",e=>{const del=e.target.closest("[data-delete-cat]");if(del){cats.splice(Number(del.dataset.deleteCat),1);redraw();return;}if(e.target.id==="addCategory"){cats.push({id:`custom-${Date.now()}`,name:"New category",mode:"adhoc"});redraw();return;}if(e.target.id==="resetCategories"){cats=clone(DEFAULT_CATEGORIES);redraw();return;}if(e.target.id==="saveSettings"){p.categories=cats.filter(c=>c.name.trim()).map(c=>({...c,name:c.name.trim()}));saveProfiles();$("modal").close();toast("Review form saved");return;}});
+    $("modal").showModal();
+  }
+
+  function openBackup(){
+    setModal("Back up notes",()=>`<p class="dialog-copy">Your ratings, notes, added shops and saved hops live only on this device. Save a copy now and then, or before changing phones. The copy covers everyone hopping on this phone.</p><div class="menu-list"><button type="button" id="exportData"><strong>Save a backup</strong><small>Downloads one file to keep somewhere safe</small></button><button type="button" id="importDataBtn"><strong>Restore a backup</strong><small>Replaces what is on this device</small></button><button type="button" id="exportRecovery"><strong>Get back what you had before</strong><small>Downloads the notes your last restore replaced</small></button></div><input type="file" id="importData" accept="application/json" aria-label="Backup file" hidden>`);
+    const body=$("modalBody");
+    body.addEventListener("click",e=>{const id=e.target.closest("button")?.id;if(id==="exportData"){exportData();return;}if(id==="exportRecovery"){try{const old=JSON.parse(localStorage.getItem(PROFILE_KEY+"-before-import"));if(!validProfileState(old))throw new Error();exportData(old);}catch(err){toast("No pre-import recovery backup is available");}return;}if(id==="importDataBtn"){body.querySelector("#importData").click();return;}});
     body.querySelector("#importData").addEventListener("change",importData);$("modal").showModal();
   }
 
   function exportData(data=state){const blob=new Blob([JSON.stringify(data,null,2)],{type:"application/json"});const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=`op-shop-hop-${new Date().toISOString().slice(0,10)}.json`;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),500);}
   async function importData(e){const file=e.target.files?.[0];if(!file)return;try{const x=JSON.parse(await file.text());if(!validProfileState(x))throw new Error("bad");if(!confirm("Import this backup and replace the profiles on this device? Your current data will be kept as a recovery backup."))return;if(!writeStorage(PROFILE_KEY+"-before-import",state)||!writeStorage(PROFILE_KEY,x))throw new Error("save");location.reload();}catch(err){toast("That backup file does not look valid");}}
-  function newProfile(){const name=prompt("Name this hopper profile");if(!name?.trim())return;const id=crypto.randomUUID?crypto.randomUUID():`p-${Date.now()}`;state.profiles[id]={id,name:name.trim(),categories:clone(DEFAULT_CATEGORIES),reviews:{},favourites:[],manualShops:[],savedHops:[],createdAt:new Date().toISOString()};state.activeProfileId=id;saveProfiles();setHop([]);syncProfilePlaces();renderProfileSelect();render();}
-  function renderProfileSelect(){$("profileSelect").innerHTML=Object.values(state.profiles).map(p=>`<option value="${esc(p.id)}" ${p.id===state.activeProfileId?"selected":""}>${esc(p.name)}</option>`).join("");}
+  function newProfile(){const name=prompt("Who else is hopping? Add their name");if(!name?.trim())return;const id=crypto.randomUUID?crypto.randomUUID():`p-${Date.now()}`;state.profiles[id]={id,name:name.trim(),categories:clone(DEFAULT_CATEGORIES),reviews:{},favourites:[],manualShops:[],savedHops:[],createdAt:new Date().toISOString()};state.activeProfileId=id;saveProfiles();setHop([]);syncProfilePlaces();renderProfileSelect();render();}
+  function renderProfileSelect(){$("profileSelect").innerHTML=Object.values(state.profiles).map(p=>`<option value="${esc(p.id)}" ${p.id===state.activeProfileId?"selected":""}>${esc(p.name==="Guest"?"Me":p.name)}</option>`).join("");}
 
   function setModal(title,bodyFn){
     $("modalTitle").textContent=title;
@@ -730,13 +774,17 @@
   function handleListClick(e){
     const b=e.target.closest("[data-action]");if(!b)return;const id=b.dataset.id,p=placeById(id);if(!p)return;
     const action=b.dataset.action;
-    if(action==="more"){const menu=document.querySelector(`[data-menu="${cssEscape(id)}"]`);qa(".more-menu").forEach(m=>{if(m!==menu)m.classList.add("hidden")});menu?.classList.toggle("hidden");b.setAttribute("aria-expanded",String(!menu?.classList.contains("hidden")));return;}
-    qa(".more-menu").forEach(m=>m.classList.add("hidden"));
-    if(action==="fav")toggleFavourite(id);if(action==="details")openDetails(p);if(action==="review")openReview(p);if(action==="directions")openDirections(p);if(action==="map")showOnMap(p);if(action==="hop")toggleHop(id);if(action==="around")openAround(p);if(action==="status-want")setQuickStatus(id,"want");if(action==="status-visited")setQuickStatus(id,"visited");
+    if(action==="fav")toggleFavourite(id);if(action==="details")openDetails(p);
   }
 
   function wireUI(){
-    qa("[data-scope]").forEach(b=>b.addEventListener("click",()=>changeScope(b.dataset.scope)));
+    qa("[data-open-sheet]").forEach(b=>b.addEventListener("click",()=>$(b.dataset.openSheet).showModal()));
+    qa("[data-close-sheet]").forEach(b=>b.addEventListener("click",()=>b.closest("dialog").close()));
+    qa(".sheet").forEach(d=>d.addEventListener("click",e=>{if(e.target===d)d.close();}));
+    qa("#menuSheet .menu-list button").forEach(b=>b.addEventListener("click",()=>$("menuSheet").close()));
+    qa(".view-switch [data-view]").forEach(b=>b.addEventListener("click",()=>setView(b.dataset.view)));
+    window.matchMedia("(min-width:900px)").addEventListener("change",syncMapView);
+    qa("[data-scope]").forEach(b=>b.addEventListener("click",()=>{$("placeSheet").close();changeScope(b.dataset.scope);}));
     qa("[data-layer]").forEach(el=>el.querySelector("input").addEventListener("change",()=>toggleLayer(el.dataset.layer)));
     qa("[data-saved]").forEach(b=>b.addEventListener("click",()=>{prefs.saved=b.dataset.saved;savePrefs();syncControls();render();}));
     qa("[data-detail]").forEach(b=>b.addEventListener("click",()=>{prefs.detailFilter=b.dataset.detail;savePrefs();syncControls();render();}));
@@ -747,23 +795,22 @@
     $("clearPlaceSearch").addEventListener("click",()=>{$("placeSearch").value="";render();$("placeSearch").focus();});
     $("locationSearchBtn").addEventListener("click",geocodeSearch);$("locationSearch").addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();geocodeSearch();}});
     $("useLocationBtn").addEventListener("click",()=>requestLocation().catch(()=>{}));$("followBtn").addEventListener("click",startFollow);
-    $("mapToggleBtn").addEventListener("click",()=>{prefs.mapHidden=!prefs.mapHidden;savePrefs();syncControls();setTimeout(()=>map?.resize(),50);});
+    $("clearFiltersBtn").addEventListener("click",clearFilters);
     $("searchMapBtn").addEventListener("click",discoverMapArea);
     $("placeList").addEventListener("click",handleListClick);
     $("clearRouteBtn").addEventListener("click",()=>{setHop([]);render();});$("planRouteBtn").addEventListener("click",openRoute);
-    $("settingsBtn").addEventListener("click",openSettings);$("newProfileBtn").addEventListener("click",newProfile);$("profileSelect").addEventListener("change",e=>{state.activeProfileId=e.target.value;saveProfiles();setHop([]);syncProfilePlaces();render();});
+    $("settingsBtn").addEventListener("click",openSettings);$("backupBtn").addEventListener("click",openBackup);$("newProfileBtn").addEventListener("click",newProfile);$("profileSelect").addEventListener("change",e=>{state.activeProfileId=e.target.value;saveProfiles();setHop([]);syncProfilePlaces();render();});
     $("addShopBtn").addEventListener("click",openAddShop);
     $("savedHopsBtn").addEventListener("click",openSavedHops);$("dataGuideBtn").addEventListener("click",openDataGuide);$("refreshDataBtn").addEventListener("click",refreshListings);
     $("allowLocationBtn").addEventListener("click",()=>{$("locationPrompt").close();prefs.locationChoice="use";savePrefs();requestLocation().catch(()=>{prefs.scope="metro";savePrefs();syncControls();render();applyScopeView();});});
     $("browseWithoutBtn").addEventListener("click",()=>{$("locationPrompt").close();prefs.locationChoice="browse";prefs.scope="metro";prefs.sort="suburb";savePrefs();syncControls();render();applyScopeView();setStatus("Browsing Melbourne · search an address or use location any time.");});
     $("modalClose").addEventListener("click",()=>$("modal").close());$("modal").addEventListener("click",e=>{if(e.target===$("modal"))$("modal").close();});
-    document.addEventListener("click",e=>{if(!e.target.closest(".more-wrap"))qa(".more-menu").forEach(m=>m.classList.add("hidden"));});
   }
 
   async function init(){
     try{const c=JSON.parse(localStorage.getItem(LOCAL_CACHE_KEY));if(Array.isArray(c?.places))mergePlaces(c.places.filter(x=>x&&typeof x.id==="string"&&typeof x.name==="string"&&LAYERS.includes(x.layer)&&validCoordinates(x)));}catch(e){}
     syncProfilePlaces();
-    wireUI();renderProfileSelect();syncControls();render();initMap();
+    wireUI();renderProfileSelect();syncControls();render();syncMapView();
     refreshVictoriaBase(false);
     if("serviceWorker" in navigator)navigator.serviceWorker.register("./sw.js").catch(()=>{});
     if(prefs.locationChoice==="use"){
