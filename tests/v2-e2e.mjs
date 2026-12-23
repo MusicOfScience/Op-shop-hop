@@ -25,6 +25,8 @@ const search=async text=>{
 const menu=async id=>{await page.locator("#menuBtn").click();await page.locator(id).click();};
 const openCard=async name=>{await search(name);await page.locator("article.place-card").first().click();};
 let geocodeCall=0;
+const lookups=[];
+for(const outcome of ["requestfinished","requestfailed"])context.on(outcome,request=>{if(request.url().includes("nominatim"))lookups.push([outcome,request.serviceWorker()?"service worker":"page",request.failure()?.errorText]);});
 await page.route("https://nominatim.openstreetmap.org/**",route=>{
   geocodeCall+=1;const lat=-37.800-geocodeCall*.002,lon=144.900+geocodeCall*.002;
   return route.fulfill({status:200,contentType:"application/json",body:JSON.stringify([{lat:String(lat),lon:String(lon),display_name:"Test location, Victoria"}])});
@@ -190,6 +192,18 @@ try{
   assert.equal(await page.locator(".map-fallback").count(),1,"Offline app shell should retain usable list mode");
   assert.deepEqual(errors,[],`Unexpected page errors: ${errors.join(" | ")}`);
   console.log("V2.4 browser checks passed: first screen, list/map switch, details, review drafts, hop recovery, filters, mapped additions, saved hops, persistence and offline shell.");
+}catch(error){
+  // Say what the page was doing, so a failure seen only on GitHub can be explained.
+  mkdirSync("test-results",{recursive:true});
+  await page.screenshot({path:"test-results/e2e-failure.png"}).catch(()=>{});
+  console.log("Page state:",JSON.stringify(await page.evaluate(()=>({
+    status:document.querySelector("#scopeStatus")?.textContent,toast:document.querySelector("#toast")?.textContent,
+    openDialogs:[...document.querySelectorAll("dialog[open]")].map(d=>[d.id,...[...d.querySelectorAll("input")].map(i=>i.value)]),
+    controlled:!!navigator.serviceWorker.controller,
+    shops:Object.values(JSON.parse(localStorage.getItem("op-shop-hop-v1")||"{}").profiles||{}).map(p=>[p.name,(p.manualShops||[]).map(s=>[s.name,s.address,s.lat])])
+  })).catch(e=>e.message)));
+  console.log("Address lookups:",JSON.stringify(lookups),"answered by the test:",geocodeCall,"page errors:",errors);
+  throw error;
 }finally{
   await browser.close();
 }
