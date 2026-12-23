@@ -67,6 +67,35 @@ try{
   await addShop("E2E Treasure One","10 Test Street");
   await addShop("E2E Treasure Two","20 Test Street");
 
+  // A half-written review survives a stray tap outside the window and a reload.
+  await page.locator("#placeSearch").fill("E2E Treasure One");
+  await page.getByRole("button",{name:"Rate / note"}).click();
+  await page.locator('[data-rate="vibe"][data-value="8"]').click();
+  await page.locator("#reviewNotes").fill("Half-written thought");
+  await page.mouse.click(2,2);
+  assert.equal(await page.locator("#modal").evaluate(m=>m.open),false);
+  await page.reload({waitUntil:"domcontentloaded"});
+  await page.locator("#placeSearch").fill("E2E Treasure One");
+  await page.getByRole("button",{name:"Rate / note"}).click();
+  await page.locator("#draftNote").waitFor();
+  assert.equal(await page.locator("#reviewNotes").inputValue(),"Half-written thought");
+  assert.equal(await page.locator('[data-rate="vibe"].current').innerText(),"8");
+  await page.locator("#discardDraft").click();
+  assert.equal(await page.locator("#reviewNotes").inputValue(),"");
+  assert.equal(await page.locator("#draftNote").count(),0);
+  await page.locator("#modalClose").click();
+
+  // Every action in an open menu must be clickable, not hidden by the next card.
+  await page.locator("#clearPlaceSearch").click();
+  for(const width of [390,768,1280]){
+    await page.setViewportSize({width,height:844});
+    const card=page.locator(".place-card").nth(1);
+    await card.getByRole("button",{name:"More actions"}).click();
+    for(const item of await card.locator(".more-menu button").all())await item.click({trial:true});
+    await page.locator("#resultsTitle").click();
+  }
+  await page.setViewportSize({width:390,height:844});
+
   const addToHop=async name=>{
     await page.locator("#placeSearch").fill(name);
     await page.getByRole("button",{name:"More actions"}).click();
@@ -78,6 +107,8 @@ try{
   assert.equal(await page.locator("#routeCount").innerText(),"2");
   assert.equal(await page.locator("#planRouteBtn").isEnabled(),true);
 
+  await page.reload({waitUntil:"domcontentloaded"});
+  await page.waitForFunction(()=>document.querySelector("#routeCount")?.textContent==="2");
   await page.locator("#planRouteBtn").click();
   await page.getByText("A very good day out.").waitFor();
   assert.equal(await page.getByRole("link",{name:"Walk this hop"}).count(),1);
@@ -140,7 +171,7 @@ try{
   await page.getByText("E2E Treasure One",{exact:true}).waitFor();
   assert.equal(await page.locator(".map-fallback").count(),1,"Offline app shell should retain usable list mode");
   assert.deepEqual(errors,[],`Unexpected page errors: ${errors.join(" | ")}`);
-  console.log("V2.2 browser checks passed: details, filters, mapped additions, saved hops, persistence and offline shell.");
+  console.log("V2.3 browser checks passed: details, review drafts, card menus, hop recovery, filters, mapped additions, saved hops, persistence and offline shell.");
 }finally{
   await browser.close();
 }

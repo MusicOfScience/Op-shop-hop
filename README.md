@@ -2,7 +2,7 @@
 
 A mobile-first Victorian op-shop field guide, personal rating notebook and hop planner.
 
-## What V2.2 does
+## What V2.3 does
 
 - Finds op shops from a curated Victorian seed list plus live OpenStreetMap/Overpass discovery.
 - Shows where listing information came from, when open-map data was refreshed and which places include hours, website or accessibility information.
@@ -14,6 +14,7 @@ A mobile-first Victorian op-shop field guide, personal rating notebook and hop p
 - Review categories can be Always, Ad hoc or Hidden; one-off Other categories remain specific to that review.
 - Stores notes, hashtags, favourites and visit status per local profile.
 - Builds multi-stop hops, approximate walking order, parking suggestions and map-app hand-off.
+- Keeps unfinished reviews and the current hop on the device until you save or discard them.
 - Saves named hops locally and creates walking, driving and public-transport hand-offs.
 - Finds nearby cafes, bookshops and record/music shops.
 - Exports/imports local profile data as JSON.
@@ -27,12 +28,13 @@ Map data © OpenStreetMap contributors.
 
 ## Maintenance and publishing
 
-Run `npm test` for smoke and behavioural regression checks. Serve the app with
-`python3 -m http.server 4173 --bind 127.0.0.1`, then run `npm run test:e2e` and
+Run `npm test` for smoke and behavioural regression checks. Run `npm run package`, serve the result with
+`python3 -m http.server 4173 --bind 127.0.0.1 --directory _site`, then run `npm run test:e2e` and
 `npm run test:map` after installing Playwright Chromium. Browser tests use deterministic
 service fixtures, including a real MapLibre renderer test.
 
 The Pages workflow validates the app before publishing only its public assets.
-Repository Settings → Pages must have GitHub Actions selected as the publishing
-source. Keep the repository private; check plan eligibility if Pages is unavailable.
+`npm run package` copies those assets into `_site/`; add any new public file to
+`scripts/package-site.sh`. Repository Settings → Pages must have GitHub Actions selected
+as the publishing source.
 See [REVIEW.md](REVIEW.md) for the repair scope and remaining data/hosting limitations.

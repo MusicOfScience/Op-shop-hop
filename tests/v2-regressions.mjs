@@ -5,8 +5,8 @@ const source=readFileSync(new URL('../app-v2.js',import.meta.url),'utf8');
 const initial={activeProfileId:'a',profiles:{a:{id:'a',name:'A',manualShops:[{id:'manual-a',name:'Private A',suburb:'Fitzroy'}]},b:{id:'b',name:'B',manualShops:[{id:'manual-b',name:'Private B',suburb:'Brunswick'}]}}};
 const storage=new Map([['op-shop-hop-v1',JSON.stringify(initial)]]);
 const elements={scopeStatus:{},dataFreshness:{}};
-let failFetch=true;
-const sandbox={window:{OP_SHOP_SEEDS:[]},crypto:{randomUUID:()=> 'guest'},localStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v)},document:{getElementById:id=>elements[id]},navigator:{},console,URL,Date,setTimeout,clearTimeout,AbortController,fetch:async()=>{if(failFetch)throw Error('Offline');return {ok:true,json:async()=>({elements:[]})};}};
+let failFetch=true,elementsFixture=[];
+const sandbox={window:{OP_SHOP_SEEDS:[]},crypto:{randomUUID:()=> 'guest'},localStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v)},document:{getElementById:id=>elements[id]},navigator:{},console,URL,Date,setTimeout,clearTimeout,AbortController,fetch:async()=>{if(failFetch)throw Error('Offline');return {ok:true,json:async()=>({elements:elementsFixture})};}};
 // Expose functions only within this test; no test hooks are shipped to the app.
 vm.runInNewContext(source.replace('  init();',`  render=()=>{};
   window.test={state,prefs,validProfileState,mergePlaces,osmPlace,syncProfilePlaces,refreshVictoriaBase,overpass,validCoordinates,getPlaces:()=>places,setPlaces:p=>places=p};`),sandbox);
@@ -26,9 +26,13 @@ assert.equal(t.osmPlace({type:'node',id:1,lat:-100,lon:144.9,tags:{name:'Shop'}}
 assert(t.validProfileState(initial));
 for(const bad of [{profiles:{},activeProfileId:'missing'},{...initial,profiles:{a:{id:'a',name:'A',reviews:[]}}},{...initial,profiles:{a:{id:'a',name:'A',savedHops:[{id:'h',name:'H',placeIds:null}]}}},{...initial,profiles:{a:{id:'a',name:'A',reviews:{one:{ratings:{vibe:100}}}}}}])assert.equal(t.validProfileState(bad),false,'Invalid backup rejected before mutation');
 t.setPlaces([]);const cached=place('stale','Offline treasure','12 Test Street','Fitzroy');storage.set('op-shop-hop-v2-vic-cache-v1',JSON.stringify({savedAt:Date.now()-8*86400000,places:[cached]}));await t.refreshVictoriaBase();assert(t.getPlaces().some(p=>p.id==='stale'));assert.match(elements.dataFreshness.textContent,/older listings/);
-failFetch=false;await t.refreshVictoriaBase(true);assert.match(elements.dataFreshness.textContent,/updated today/);
+const vicCache=()=>JSON.parse(storage.get('op-shop-hop-v2-vic-cache-v1'));
+failFetch=false;await t.refreshVictoriaBase(true);assert.equal(vicCache().places[0].id,'stale','An empty response must not replace a good statewide list');assert.match(elements.dataFreshness.textContent,/older listings/);
+elementsFixture=[{type:'node',id:7,lat:-37.8,lon:144.97,tags:{name:'Fresh treasure',shop:'charity'}}];
+storage.set('op-shop-hop-v2-vic-cache-v1',JSON.stringify({savedAt:Date.now(),places:[]}));await t.refreshVictoriaBase();assert.equal(vicCache().places[0].id,'osm-node-7','A list already wiped by 2.2.2 recovers without waiting seven days');
+assert.match(elements.dataFreshness.textContent,/updated today/);
 // Service-worker updates must not erase another app's offline caches on the shared GitHub Pages origin.
 const handlers={},deleted=[];
-vm.runInNewContext(readFileSync(new URL('../sw.js',import.meta.url),'utf8'),{self:{addEventListener:(event,fn)=>handlers[event]=fn,clients:{claim:async()=>{}},location:{origin:'https://example.test'}},caches:{keys:async()=>['other-app-cache','op-shop-hop-v2.2.1','op-shop-hop-v2.2.2'],delete:async k=>deleted.push(k)}});
+vm.runInNewContext(readFileSync(new URL('../sw.js',import.meta.url),'utf8'),{self:{addEventListener:(event,fn)=>handlers[event]=fn,clients:{claim:async()=>{}},location:{origin:'https://example.test'}},caches:{keys:async()=>['other-app-cache','op-shop-hop-v2.2.1','op-shop-hop-v2.3.0'],delete:async k=>deleted.push(k)}});
 let activation;handlers.activate({waitUntil:p=>activation=p});await activation;assert.deepEqual(deleted,['op-shop-hop-v2.2.1']);
 console.log('Regression checks passed: profile isolation, hop recovery, duplicate matching, mutable hours, invalid coordinates/backups, stale cache fallback and cache ownership.');
